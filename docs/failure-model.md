@@ -79,7 +79,11 @@ carries on without it:
   nor linear in any one source, or a clamp that selects between two neurons so
   no single branch carries the correction;
 * an Ockham removal whose target is not hidden, is behind a typed synapse, or
-  feeds an aggregate neighbour, so the bias fold is not a sum;
+  feeds an aggregate neighbour, so the bias fold is not a sum — and the same
+  for any hidden neuron the removal leaves without an inward synapse, which
+  Rebase checks before handing the cleanup to core;
+* an Ockham removal whose cleanup NEAT-AI-core's `compact_creature`
+  (`PostPrune`) refuses ("core cleanup refused the candidate");
 * a recorded `identityCollapse` whose target is no longer an IDENTITY neuron —
   refused rather than silently downgraded to the approximate ablation.
 

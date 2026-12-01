@@ -131,7 +131,33 @@ to reproduce it.
 | `strategy` | Extra field | What is reproduced |
 | --- | --- | --- |
 | `meanAblation` | `mean` | `bias_j += mean · w_ij` for every outgoing synapse, then core's post-prune cleanup (`compact_creature`, `PostPrune`). Approximate. |
-| `identityCollapse` | — | Fold a hidden IDENTITY neuron's bias downstream and bypass `x → y → z` as `x → z` with the product weight, merging into a parallel synapse where one exists. Exact. |
+| `identityCollapse` | — | Fold a hidden IDENTITY neuron's bias downstream and bypass `x → y → z` as `x → z` with the product weight, merging into a parallel synapse where one exists, then the same core cleanup. Exact. |
+
+#### Cleanup after the removal
+
+Both strategies then clean up whatever the removal left dead or orphaned, by
+calling NEAT-AI-core's `compact_creature` in `PostPrune` mode (Issue #144).
+
+* **Refusals stay in Rebase.** Before core is called, Rebase walks the
+  cleanup on a scratch copy and fails closed, as it always has, when a hidden
+  neuron the removal leaves without an inward synapse is aggregate, has a
+  typed outward synapse, or feeds an aggregate neuron.
+* **No cleanup, no core call.** When the removal leaves nothing dead or
+  orphaned, core is not called, and the rest of the champion is returned as it
+  was.
+* **An orphan becomes constant support.** A hidden neuron left without an
+  inward synapse is folded into a bias-1 constant (an existing one where there
+  is one) with rescaled outward weights, not into downstream biases.
+* **Core canonicalises constants over the whole champion.** When core cleanup
+  runs, it also rewrites constants the removal never touched: every constant is
+  rescaled to bias 1 with its outward weights absorbing the old bias (a
+  constant of bias 0.4 feeding weight 0.3 becomes bias 1, weight 0.12),
+  redundant constants are merged down to core's cap of three, and each merged
+  constant appears in `removed_uuids`. The rescale is exact in real arithmetic,
+  but the replay's output can differ from the parent's by an f32 ulp.
+
+The authoritative scorer still decides whether the replayed candidate is
+adopted.
 
 The strategy is part of the enhancement because the two produce **different
 creatures**. Rebase reproduces the one that was accepted, or refuses. It never
