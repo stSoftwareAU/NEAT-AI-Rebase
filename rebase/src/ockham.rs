@@ -17,13 +17,17 @@
 //!
 //! [`RemovalStrategy::MeanAblation`] replaces the neuron's downstream
 //! contribution with its measured mean post-activation — `bias_j += mean_i ·
-//! w_ij` for each outgoing synapse — and then cascade-cleans whatever that left
-//! dead. Deliberately approximate; the mean is the producer's measurement on
-//! *its* opening creature.
+//! w_ij` for each outgoing synapse — and then runs core's post-prune cleanup
+//! (Issue #144: `compact_creature`, `PostPrune`) over whatever that left dead.
+//! Dead structure is removed and an orphaned hidden neuron is folded into
+//! constant support rather than downstream biases; if core refuses, the replay
+//! fails closed. Deliberately approximate; the mean is the producer's
+//! measurement on *its* opening creature.
 //!
 //! [`RemovalStrategy::IdentityCollapse`] is exact: a hidden IDENTITY neuron `y`
 //! between `x` and `z` folds as `bias_z += bias_y · b` and `x → z` with weight
-//! `a · b`, merging into a parallel synapse where one exists.
+//! `a · b`, merging into a parallel synapse where one exists. It runs the same
+//! core post-prune cleanup afterwards.
 //!
 //! The strategy is part of the enhancement because the two produce different
 //! creatures. Rebase reproduces the one that was accepted, or refuses; it never
@@ -44,7 +48,8 @@
 use std::fmt;
 
 use neat_core::{
-    CreatureExport, NeuronExport, SquashType, SynapseExport, apply_squash, parse_squash_name,
+    CompactMode, CompactOptions, CreatureExport, NeuronExport, SquashType, SynapseExport,
+    compact_creature, parse_squash_name,
 };
 
 use crate::adapter::Application;
@@ -86,6 +91,7 @@ enum Refusal {
     },
     UnknownNeuron(String),
     Invalid(String),
+    Cleanup(String),
 }
 
 impl fmt::Display for Refusal {
@@ -128,6 +134,7 @@ impl fmt::Display for Refusal {
             }
             Self::UnknownNeuron(u) => write!(f, "no neuron `{u}`"),
             Self::Invalid(m) => write!(f, "candidate failed validation: {m}"),
+            Self::Cleanup(m) => write!(f, "core cleanup refused the candidate: {m}"),
         }
     }
 }
@@ -285,79 +292,31 @@ fn collapse_identity(
     Ok((working, removed))
 }
 
-/// Remove whatever the transform left dead: a non-output neuron with no
-/// outgoing synapse, and a hidden neuron with no incoming synapse (which has
-/// become a constant, so it folds exactly into its downstream biases).
+/// Clean up what the transform left behind by delegating to core's
+/// [`CompactMode::PostPrune`] cleanup (Issue #144).
+///
+/// Dead structure (a non-output neuron with no outward synapse) is removed,
+/// and an orphaned hidden neuron (no inward synapse) is folded into constant
+/// support with rescaled outward weights rather than into downstream biases.
+/// Every neuron core removes is appended to `removed`, in order, without
+/// duplicates. If core refuses the candidate, the replay fails closed with
+/// [`Refusal::Cleanup`].
 fn cleanup_cascade(working: &mut CreatureExport, removed: &mut Vec<String>) -> Result<(), Refusal> {
-    loop {
-        if let Some(uuid) = first_dead_non_output(working) {
-            removed.push(uuid.clone());
-            remove_neuron(working, &uuid);
-            continue;
+    let options = CompactOptions {
+        mode: CompactMode::PostPrune,
+        feedback_loop: false,
+    };
+    let report =
+        compact_creature(working, &options).map_err(|e| Refusal::Cleanup(e.to_string()))?;
+    for step in &report.steps {
+        for uuid in &step.removed_neurons {
+            if !removed.contains(uuid) {
+                removed.push(uuid.clone());
+            }
         }
-        if let Some(uuid) = first_hidden_without_incoming(working) {
-            let neuron = neuron_by_uuid(working, &uuid)
-                .cloned()
-                .ok_or_else(|| Refusal::UnknownNeuron(uuid.clone()))?;
-            let squash = squash_of(&neuron)?;
-            if squash.is_aggregate() {
-                return Err(Refusal::AggregateNeuron {
-                    uuid,
-                    squash: squash_name(&neuron),
-                });
-            }
-            let constant = f64::from(apply_squash(squash, neuron.bias as f32));
-            if !constant.is_finite() {
-                return Err(Refusal::UnknownSquash {
-                    uuid,
-                    squash: squash_name(&neuron),
-                });
-            }
-            let outgoing = synapses_from(working, &uuid);
-            for syn in &outgoing {
-                require_ordinary(syn)?;
-                let downstream = neuron_by_uuid(working, &syn.to_uuid)
-                    .ok_or_else(|| Refusal::UnknownNeuron(syn.to_uuid.clone()))?;
-                reject_aggregate(downstream)?;
-            }
-            for syn in outgoing {
-                fold_bias(working, &syn, constant)?;
-            }
-            removed.push(uuid.clone());
-            remove_neuron(working, &uuid);
-            continue;
-        }
-        break;
     }
+    *working = report.creature;
     Ok(())
-}
-
-fn first_dead_non_output(working: &CreatureExport) -> Option<String> {
-    working.neurons.iter().find_map(|n| {
-        if n.neuron_type == "output" {
-            return None;
-        }
-        let out = working
-            .synapses
-            .iter()
-            .filter(|s| s.from_uuid == n.uuid)
-            .count();
-        (out == 0).then(|| n.uuid.clone())
-    })
-}
-
-fn first_hidden_without_incoming(working: &CreatureExport) -> Option<String> {
-    working.neurons.iter().find_map(|n| {
-        if n.neuron_type != "hidden" {
-            return None;
-        }
-        let incoming = working
-            .synapses
-            .iter()
-            .filter(|s| s.to_uuid == n.uuid)
-            .count();
-        (incoming == 0).then(|| n.uuid.clone())
-    })
 }
 
 fn fold_bias(
@@ -476,7 +435,7 @@ mod tests {
     use super::*;
     use crate::creature::validate_source_creature;
     use crate::fixtures::{creature, neuron, synapse, typed_synapse};
-    use neat_core::creature_to_json;
+    use neat_core::{compile_creature, creature_to_json};
 
     fn removal(uuid: &str, strategy: RemovalStrategy) -> OckhamRemoval {
         OckhamRemoval {
@@ -757,6 +716,61 @@ mod tests {
                 assert!(removed_uuids.contains(&"h_up".to_string()));
             }
             Application::AlreadyPresent => panic!("expected the removal to apply"),
+        }
+    }
+
+    #[test]
+    fn an_orphaned_hidden_left_by_the_removal_is_folded_by_core_cleanup() {
+        // input-0 -> h_a -> h_down(tanh, bias 0.3) -> output, plus input-0 -> output.
+        // Expected: the replay behaves as the parent with `h_a` replaced by its
+        // recorded mean, i.e. `x + 2·tanh(0.3 + 0.5) + 0.1`.
+        let parent = creature(
+            1,
+            1,
+            vec![
+                neuron("hidden", "h_a", 0.0, Some("IDENTITY")),
+                neuron("hidden", "h_down", 0.3, Some("TANH")),
+                neuron("output", "output-0", 0.1, Some("IDENTITY")),
+            ],
+            vec![
+                synapse("input-0", "h_a", 1.0),
+                synapse("h_a", "h_down", 1.0),
+                synapse("h_down", "output-0", 2.0),
+                synapse("input-0", "output-0", 1.0),
+            ],
+        );
+        validate_source_creature(&parent).unwrap();
+        let r = removal("h_a", RemovalStrategy::MeanAblation { mean: 0.5 });
+        let (out, removed_uuids) = match apply(&r, &parent).unwrap() {
+            Application::Applied {
+                creature,
+                removed_uuids,
+                ..
+            } => (*creature, removed_uuids),
+            Application::AlreadyPresent => panic!("expected the removal to apply"),
+        };
+        validate_source_creature(&out).unwrap();
+        assert!(!out.neurons.iter().any(|n| n.uuid == "h_a"));
+        assert!(
+            !out.neurons
+                .iter()
+                .any(|n| n.uuid == "h_down" && n.neuron_type == "hidden"),
+            "core folds the orphaned `h_down` into constant support"
+        );
+        // Whatever core reports as removed, `h_a` comes first and is not repeated.
+        assert_eq!(removed_uuids.first().map(String::as_str), Some("h_a"));
+        assert_eq!(removed_uuids.iter().filter(|u| *u == "h_a").count(), 1);
+        assert_eq!(
+            removed_uuids.iter().any(|u| u == "h_down"),
+            !out.neurons.iter().any(|n| n.uuid == "h_down"),
+            "removed_uuids must agree with the neurons core actually dropped: {removed_uuids:?}"
+        );
+
+        let mut after = compile_creature(&out).unwrap();
+        for x in [-1.0_f32, 0.0, 0.7] {
+            let expected = x + 2.0 * (0.3_f32 + 0.5).tanh() + 0.1;
+            let got = after.activate(&[x], 1)[0];
+            assert!((got - expected).abs() < 1e-5, "x={x}: {got} vs {expected}");
         }
     }
 }

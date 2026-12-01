@@ -111,7 +111,7 @@ impl EnhancementMeta {
 pub enum RemovalStrategy {
     /// Replace the neuron's downstream contribution with its measured mean
     /// post-activation: `bias_j += mean_i * w_ij` for every outgoing synapse,
-    /// then cascade-clean whatever that left dead.
+    /// then run core's post-prune cleanup over whatever that left dead.
     ///
     /// Deliberately approximate. The mean is the producer's full-corpus
     /// measurement on **its** opening creature; on a newer champion the same

@@ -130,7 +130,7 @@ to reproduce it.
 
 | `strategy` | Extra field | What is reproduced |
 | --- | --- | --- |
-| `meanAblation` | `mean` | `bias_j += mean · w_ij` for every outgoing synapse, then cascade cleanup. Approximate. |
+| `meanAblation` | `mean` | `bias_j += mean · w_ij` for every outgoing synapse, then core's post-prune cleanup (`compact_creature`, `PostPrune`). Approximate. |
 | `identityCollapse` | — | Fold a hidden IDENTITY neuron's bias downstream and bypass `x → y → z` as `x → z` with the product weight, merging into a parallel synapse where one exists. Exact. |
 
 The strategy is part of the enhancement because the two produce **different
