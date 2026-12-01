@@ -148,6 +148,18 @@ calling NEAT-AI-core's `compact_creature` in `PostPrune` mode (Issue #144).
 * **An orphan becomes constant support.** A hidden neuron left without an
   inward synapse is folded into a bias-1 constant (an existing one where there
   is one) with rescaled outward weights, not into downstream biases.
+* **Retire the hidden identity, retain its support (Issue #147).** When Rebase
+  observes core changing a hidden neuron into a retained constant, the adapter
+  assigns that support a deterministic fresh UUID and updates its edge
+  endpoints. The hidden UUID is reported in `removed_uuids` and the new support
+  in `added_uuids`. Biases, weights and indexed ordering are unchanged; cleanup
+  remains core's responsibility. A later hidden removal is now already present
+  because its UUID is absent, including after serialization. Generated IDs
+  avoid every original and resulting neuron ID, so they cannot capture another
+  removal or an unrelated computation.
+  An incoming constant without an observed hidden-to-constant transition still
+  fails closed. In particular, an ambiguous support constant produced by an
+  older Rebase release is not guessed to be a retired hidden neuron.
 * **Core canonicalises constants over the whole champion.** When core cleanup
   runs, it also rewrites constants the removal never touched: every constant is
   rescaled to bias 1 with its outward weights absorbing the old bias (a

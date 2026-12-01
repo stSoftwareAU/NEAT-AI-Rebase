@@ -12,6 +12,11 @@
 //! incorporated**, whether it got there through Rebase, through Ockham's own
 //! re-entry path, or through the fleet independently pruning it. That is a
 //! clean [`Application::AlreadyPresent`], never an error and never a retry.
+//! When this adapter observes core replacing a hidden neuron with constant
+//! support, it gives the support a fresh deterministic UUID (Issue #147). The
+//! hidden UUID is then absent without losing the support's contribution. An
+//! incoming constant with no observed transition is still refused; its history
+//! cannot be inferred from the UUID or from a bias of 1.
 //!
 //! ## The two strategies
 //!
@@ -50,7 +55,10 @@
 //! does run, it also canonicalises constant support over the whole champion
 //! (bias 1, at most three constants); see `docs/enhancement-format.md`.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+
+use sha2::{Digest, Sha256};
 
 use neat_core::{
     CompactMode, CompactOptions, CreatureExport, NeuronExport, SquashType, SynapseExport,
@@ -169,15 +177,76 @@ pub fn apply(
     if is_present(removal, target) {
         return Ok(Application::AlreadyPresent);
     }
-    let (creature, removed_uuids) = match removal.strategy {
+    let (mut creature, mut removed_uuids) = match removal.strategy {
         RemovalStrategy::MeanAblation { mean } => ablate_mean(target, &removal.neuron_uuid, mean)?,
         RemovalStrategy::IdentityCollapse => collapse_identity(target, &removal.neuron_uuid)?,
     };
+    let added_uuids = retire_folded_hidden_ids(target, &mut creature, &mut removed_uuids);
+    validate_creature(&creature).map_err(|e| Refusal::Invalid(e.to_string()))?;
     Ok(Application::Applied {
         creature: Box::new(creature),
-        added_uuids: Vec::new(),
+        added_uuids,
         removed_uuids,
     })
+}
+
+/// A core-created support constant must not keep the identity of the hidden
+/// computation it replaced. Otherwise a later removal of that hidden UUID is
+/// mistaken for a request to remove a genuine constant. Only an observed type
+/// transition during this replay proves that distinction; an arbitrary constant
+/// on an incoming champion still fails the normal NotHidden precondition.
+///
+/// This is adapter identity bookkeeping, not another cleanup: core exclusively
+/// decides what folds. Biases, weights, neuron order and edge order stay intact.
+fn retire_folded_hidden_ids(
+    before: &CreatureExport,
+    after: &mut CreatureExport,
+    removed: &mut Vec<String>,
+) -> Vec<String> {
+    let hidden: HashSet<&str> = before
+        .neurons
+        .iter()
+        .filter(|n| n.neuron_type == "hidden")
+        .map(|n| n.uuid.as_str())
+        .collect();
+    // Reserve even IDs removed by cleanup: no retired removal may accidentally
+    // start referring to a new support neuron from this same application.
+    let mut used: HashSet<String> = before
+        .neurons
+        .iter()
+        .chain(&after.neurons)
+        .map(|n| n.uuid.clone())
+        .collect();
+    let mut added = Vec::new();
+    let mut replacements = HashMap::new();
+    for neuron in &mut after.neurons {
+        if neuron.neuron_type != "constant" || !hidden.contains(neuron.uuid.as_str()) {
+            continue;
+        }
+        let old = neuron.uuid.clone();
+        let stem = format!("rebase-support-{:x}", Sha256::digest(old.as_bytes()));
+        let mut fresh = stem.clone();
+        let mut suffix = 0_u64;
+        while !used.insert(fresh.clone()) {
+            suffix += 1;
+            fresh = format!("{stem}-{suffix}");
+        }
+        neuron.uuid = fresh.clone();
+        replacements.insert(old.clone(), fresh.clone());
+        if !removed.contains(&old) {
+            removed.push(old);
+        }
+        added.push(fresh);
+    }
+    for synapse in &mut after.synapses {
+        if let Some(fresh) = replacements.get(&synapse.from_uuid) {
+            synapse.from_uuid = fresh.clone();
+        }
+        if let Some(fresh) = replacements.get(&synapse.to_uuid) {
+            synapse.to_uuid = fresh.clone();
+        }
+    }
+    added
 }
 
 /// Mean-activation ablation: `bias_j += mean · w_ij`, then cascade cleanup.
