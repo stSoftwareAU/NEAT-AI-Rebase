@@ -2,7 +2,7 @@
 
 ## Summary
 
-Rebase's Ockham replay cleanup now calls NEAT-AI-core's shared compaction API. Rebase no longer has its own copy. `scripts/family-pins.sh` moved the `neat-core` pin from `v0.23.7` to the released `v0.27.2`, which ships `compact_creature` (NEAT-AI-core#779, closed). `cleanup_cascade` in `rebase/src/ockham.rs` now calls `compact_creature` in `CompactMode::PostPrune`. Its hand-rolled dead-structure sweep and orphan fold, `first_dead_non_output` and `first_hidden_without_incoming`, are deleted. The old cascade's refusals are kept as a Rebase-side pre-check, `require_cleanup_replayable`, which also decides whether there is anything for core to clean. A new test file covers replay with creatures from old and new producers. Closes #144.
+Rebase's Ockham replay cleanup now calls NEAT-AI-core's shared compaction API. Rebase no longer has its own copy. `scripts/family-pins.sh` moved the `neat-core` pin from `v0.25.2` (the base's pin after #145) to the released `v0.27.2`, which ships `compact_creature` (NEAT-AI-core#779, closed). `cleanup_cascade` in `rebase/src/ockham.rs` now calls `compact_creature` in `CompactMode::PostPrune`. Its hand-rolled dead-structure sweep and orphan fold, `first_dead_non_output` and `first_hidden_without_incoming`, are deleted. The old cascade's refusals are kept as a Rebase-side pre-check, `require_cleanup_replayable`, which also decides whether there is anything for core to clean. A new test file covers replay with creatures from old and new producers. Closes #144.
 
 Inventory of the replay and re-entry paths:
 
