@@ -19,7 +19,9 @@ It needs `shellcheck`, `actionlint`, `python3` (standard library only; it runs
 `scripts/test_ledger_study_evidence.py`, the tests of the Issue #140 study
 receipt auditor, which CI runs in the shell-checks job), `jq`
 (`scripts/runlib.sh` parses `cargo metadata` with it), and (optionally)
-`cargo-deny`. Everything else is
+`cargo-deny`. It re-runs itself through `scripts/cargo-build-cleanup.sh`, which
+reclaims its build output afterwards (so each run builds from cold) and needs
+`flock` (or Perl on macOS) to lock the scratch directory. Everything else is
 plain `cargo`: `neat-core` is a git dependency pinned to a NEAT-AI-core release
 tag, so no sibling checkout is required.
 
@@ -193,10 +195,11 @@ handled — with `ACTIONS_PUSH` configured the sync commit is built by its own
 run, and without it by the next push to the PR, because GitHub suppresses the
 runs a `GITHUB_TOKEN` push would start.
 
-`scripts/runlib.sh` and `scripts/family-pins.sh` are owned by NEAT-AI-core: each
-is a byte-identical copy of the file at the same path on core's `Develop`.
-Never edit them here — make the change in NEAT-AI-core, and the family-sync step
-copies it back on the next gated PR.
+`scripts/runlib.sh`, `scripts/cargo-build-cleanup.sh` and
+`scripts/family-pins.sh` are owned by NEAT-AI-core: each is a byte-identical
+copy of the file at the same path on core's `Develop`. Never edit them here —
+make the change in NEAT-AI-core, and the family-sync step copies it back on the
+next gated PR.
 
 New third-party dependencies need a reason in the PR description and must pass
 `cargo deny check`.

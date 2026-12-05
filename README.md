@@ -111,21 +111,47 @@ One command runs everything CI runs:
 Fleet hosts do not run `cargo build` on every run.
 [`scripts/runlib.sh`](./scripts/runlib.sh) installs
 `~/.cargo/bin/neat_ai_rebase` and the stamp `.neat-ai-rebase.version` — named
-after the crate — prints that path on stdout, and removes `target/` after a
-successful install. A second run on the same crate version prints
-`[neat-ai-rebase] already installed v<x>` and runs no cargo command. It needs
-`jq` on the host (it parses `cargo metadata`). Run it from the repository root:
+after the crate — and prints that path on stdout. A second run on the same
+crate version prints `[neat-ai-rebase] already installed v<x>` and runs no
+cargo command. It needs `jq` on the host (it parses `cargo metadata`). Run it
+from the repository root:
 
 ```bash
 path="$(./scripts/runlib.sh)"
 ```
 
-`scripts/runlib.sh` and `scripts/family-pins.sh` are **owned by NEAT-AI-core**:
-each has one home — the same path on core's `Develop` — and every sibling
-carries a byte-identical copy. Behaviour changes are made in NEAT-AI-core and
-re-copied outward, never edited here; the family-sync step in
-`version-increment.yml` refreshes both copies on every gated PR and fails the
-job when core's copies cannot be fetched.
+It does not delete the checkout's `target/`. Instead, a default build (no
+`CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR`, and Cargo's target is the
+checkout's own `target/`) goes into a unique, locked
+`.rust-build-targets/run-*/target` scratch directory, which is reclaimed after
+success, failure or interruption and logged as
+`Rust cleanup: reclaimed <bytes> bytes from <path>`.
+
+- A later run, including the already-installed fast path, reclaims up to 32
+  abandoned scratch runs and skips any still locked by an active build.
+- Caller targets (`CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`),
+  Cargo-configured shared targets and an unmarked legacy `target/` are
+  preserved, logged as `Rust cleanup: preserving operator/shared target <dir>`.
+- Installed binaries and stamps, toolchains, training data and run output are
+  outside its scope.
+- Locking needs `flock` (or Perl on macOS); with neither, it logs a skip and
+  keeps the configured target.
+
+`./quality.sh` re-runs itself through the same lifecycle, so its clippy, test
+and doc build output is scratch that is reclaimed whether the gate passes or
+fails (each run therefore builds from cold). Direct builds can opt in with
+`bash scripts/cargo-build-cleanup.sh "$PWD" -- cargo build --release`; the
+binary lands in the scratch directory and is reclaimed when the command exits,
+so use that form for build, test or run commands, not to leave a binary in
+`target/release`.
+
+`scripts/runlib.sh`, `scripts/cargo-build-cleanup.sh` and
+`scripts/family-pins.sh` are **owned by NEAT-AI-core**: each has one home — the
+same path on core's `Develop` — and every sibling carries a byte-identical
+copy. Behaviour changes are made in NEAT-AI-core and re-copied outward, never
+edited here; the family-sync step in `version-increment.yml` refreshes all
+three copies on every gated PR and fails the job when core's copies cannot be
+fetched.
 
 Two examples build runnable fixtures without a real corpus or champion:
 `cargo run --example print_bundle` prints the documented enhancement JSON, and

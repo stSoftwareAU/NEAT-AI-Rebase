@@ -9,7 +9,8 @@
 //! `Cargo.lock` left behind the manifest pins the build to a tag the manifest
 //! no longer names. These tests read the committed files and assert both.
 //!
-//! The copied helpers themselves are NEAT-AI-core's: they are never edited
+//! The three copied helpers (`runlib.sh`, `cargo-build-cleanup.sh` and
+//! `family-pins.sh`) themselves are NEAT-AI-core's: they are never edited
 //! here, so what is asserted is their argument contract, not their text.
 
 use std::path::{Path, PathBuf};
@@ -160,11 +161,65 @@ fn step_running_ignores_the_header_prose() {
     assert_eq!(step_running(workflow, "./scripts/absent.sh"), None);
 }
 
+/// Whether the non-comment lines of `workflow` refresh the cleanup helper
+/// strictly before `runlib.sh`, which sources it. Both lines must exist.
+fn cleanup_synced_before_runlib(workflow: &str) -> bool {
+    let code: Vec<&str> = workflow
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    let position = |needle: &str| code.iter().position(|line| line.contains(needle));
+    match (
+        position(r#"sync_one "$CANONICAL_CARGO_CLEANUP_URL" scripts/cargo-build-cleanup.sh"#),
+        position(r#"sync_one "$CANONICAL_RUNLIB_URL" scripts/runlib.sh"#),
+    ) {
+        (Some(cleanup), Some(runlib)) => cleanup < runlib,
+        _ => false,
+    }
+}
+
+#[test]
+fn cleanup_order_check_accepts_helper_first_only() {
+    let good = concat!(
+        "sync_one \"$CANONICAL_CARGO_CLEANUP_URL\" scripts/cargo-build-cleanup.sh\n",
+        "sync_one \"$CANONICAL_RUNLIB_URL\" scripts/runlib.sh\n",
+    );
+    let reversed = concat!(
+        "sync_one \"$CANONICAL_RUNLIB_URL\" scripts/runlib.sh\n",
+        "sync_one \"$CANONICAL_CARGO_CLEANUP_URL\" scripts/cargo-build-cleanup.sh\n",
+    );
+    let commented_helper = concat!(
+        "# sync_one \"$CANONICAL_CARGO_CLEANUP_URL\" scripts/cargo-build-cleanup.sh\n",
+        "sync_one \"$CANONICAL_RUNLIB_URL\" scripts/runlib.sh\n",
+    );
+    let runlib_only = "sync_one \"$CANONICAL_RUNLIB_URL\" scripts/runlib.sh\n";
+    assert!(cleanup_synced_before_runlib(good));
+    assert!(!cleanup_synced_before_runlib(reversed));
+    assert!(!cleanup_synced_before_runlib(commented_helper));
+    assert!(!cleanup_synced_before_runlib(runlib_only));
+}
+
+#[test]
+fn version_increment_refreshes_the_cleanup_helper_before_runlib() {
+    let workflow = read(".github/workflows/version-increment.yml");
+    assert!(
+        cleanup_synced_before_runlib(&workflow),
+        "version-increment.yml must sync scripts/cargo-build-cleanup.sh before \
+         scripts/runlib.sh — runlib.sh sources it, so it must never be refreshed \
+         without its helper"
+    );
+}
+
 #[test]
 fn version_increment_syncs_the_helpers_before_it_bumps() {
     let workflow = read(".github/workflows/version-increment.yml");
     let fetch = step_running(&workflow, "NEAT-AI-core/Develop/scripts/runlib.sh")
         .expect("version-increment.yml has a step fetching core's runlib.sh");
+    let fetch_cleanup = step_running(
+        &workflow,
+        "NEAT-AI-core/Develop/scripts/cargo-build-cleanup.sh",
+    )
+    .expect("version-increment.yml has a step fetching core's cargo-build-cleanup.sh");
     let fetch_pins = step_running(&workflow, "NEAT-AI-core/Develop/scripts/family-pins.sh")
         .expect("version-increment.yml has a step fetching core's family-pins.sh");
     let sync = step_running(&workflow, "./scripts/family-pins.sh")
@@ -172,8 +227,8 @@ fn version_increment_syncs_the_helpers_before_it_bumps() {
     let bump = step_running(&workflow, "./scripts/auto-version.sh rebase/Cargo.toml")
         .expect("version-increment.yml has a step running the bump");
     assert!(
-        fetch <= sync && fetch_pins <= sync,
-        "version-increment.yml refreshes the copies (steps {fetch}/{fetch_pins}) \
+        fetch <= sync && fetch_pins <= sync && fetch_cleanup <= sync,
+        "version-increment.yml refreshes the copies (steps {fetch}/{fetch_pins}/{fetch_cleanup}) \
          after running the pin mover (step {sync}) — the PR would move its pin \
          with a stale copy of the script"
     );
@@ -197,6 +252,7 @@ fn version_increment_commits_the_refreshed_copies_with_the_bump() {
         "rebase/Cargo.toml",
         "Cargo.lock",
         "scripts/runlib.sh",
+        "scripts/cargo-build-cleanup.sh",
         "scripts/family-pins.sh",
     ] {
         assert!(
@@ -207,12 +263,16 @@ fn version_increment_commits_the_refreshed_copies_with_the_bump() {
     }
 }
 
-/// Both copied helpers refuse an argument they do not know, rather than
+/// Every copied helper refuses an argument it does not know, rather than
 /// silently doing their default work: a caller that mistyped a flag must not
 /// get a full build or a rewritten manifest.
 #[test]
 fn copied_helpers_refuse_an_unknown_argument() {
-    for helper in ["scripts/runlib.sh", "scripts/family-pins.sh"] {
+    for helper in [
+        "scripts/runlib.sh",
+        "scripts/cargo-build-cleanup.sh",
+        "scripts/family-pins.sh",
+    ] {
         let output = Command::new("bash")
             .arg(repo_root().join(helper))
             .arg("--not-a-real-flag")

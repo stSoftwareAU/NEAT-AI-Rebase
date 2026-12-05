@@ -9,12 +9,19 @@ if [ -f "$HOME/.cargo/env" ]; then
   source "$HOME/.cargo/env"
 fi
 
+QUALITY_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [[ "${NEAT_CARGO_CLEANUP_ROOT:-}" != "$QUALITY_ROOT" ]]; then
+  # Owned Cargo output goes to a locked .rust-build-targets/run-* scratch directory
+  # that is reclaimed after success, failure or interruption (Issue #152).
+  exec bash "$QUALITY_ROOT/scripts/cargo-build-cleanup.sh" "$QUALITY_ROOT" -- bash "$QUALITY_ROOT/quality.sh" "$@"
+fi
+
 export RUSTFLAGS="-D warnings"
 echo "Pre-deployment Quality Check (NEAT-AI-Rebase)"
 echo "============================================="
 
 echo "Checking bash script syntax..."
-find . -name "*.sh" -type f -not -path "./target/*" -not -path "./.git/*" -exec bash -n {} \;
+find . -name "*.sh" -type f -not -path "./target/*" -not -path "./.rust-build-targets/*" -not -path "./.git/*" -exec bash -n {} \;
 
 echo "Running shellcheck on bash scripts..."
 if ! command -v shellcheck &>/dev/null; then
@@ -27,14 +34,14 @@ while IFS= read -r script; do
   if ! shellcheck -x -s bash "$script"; then
     SHELLCHECK_FAILED=1
   fi
-done < <(find . -name "*.sh" -type f -not -path "./target/*" -not -path "./.git/*")
+done < <(find . -name "*.sh" -type f -not -path "./target/*" -not -path "./.rust-build-targets/*" -not -path "./.git/*")
 if [[ "$SHELLCHECK_FAILED" -ne 0 ]]; then
   echo "shellcheck: FAILED"
   exit 1
 fi
 echo "shellcheck: all scripts passed"
 
-echo "Checking scripts/runlib.sh already-installed contract (Issues #108, #107)..."
+echo "Checking scripts/runlib.sh already-installed contract and cleanup lifecycle (Issues #108, #107, #152)..."
 ./scripts/test-runlib.sh
 
 echo "Running the #140 study receipt auditor tests (python3 standard library)..."

@@ -3,10 +3,13 @@
 #
 # Two things happen here, in one job and one commit (Issue #107):
 #
-#   1. Family sync. `scripts/runlib.sh` and `scripts/family-pins.sh` each have
-#      one home — the same path on NEAT-AI-core `Develop`. Behaviour changes are
+#   1. Family sync. `scripts/runlib.sh`, `scripts/cargo-build-cleanup.sh` and
+#      `scripts/family-pins.sh` each have one home — the same path on
+#      NEAT-AI-core `Develop`. `cargo-build-cleanup.sh` is the owned-build
+#      cleanup lifecycle that `runlib.sh` sources (Issue #152), so the two are
+#      always refreshed together, the helper first. Behaviour changes are
 #      made there and re-copied outward, never edited downstream, so this job
-#      fetches both canonical copies and overwrites any copy that differs. A
+#      fetches all three canonical copies and overwrites any copy that differs. A
 #      fetch that fails — an unreachable raw URL, an HTTP error, an empty or
 #      non-script payload — fails the job rather than leaving a stale copy
 #      looking synced. `scripts/family-pins.sh` then moves the `neat-core` git
@@ -52,7 +55,7 @@ on:
       - "milestone/**"
     # The gated paths: the crate's own source and manifests, plus the bump and
     # family-sync machinery itself so a change to the gate is gated by the
-    # gate. The two copied helpers are listed so that a PR editing a copy is
+    # gate. The three copied helpers are listed so that a PR editing a copy is
     # the PR whose sync overwrites it (Issue #107). A change outside this list
     # does not alter the built binary's own sources, so the fleet has nothing
     # new to install and needs no version to key off. The shared toolchain
@@ -63,6 +66,7 @@ on:
       - "Cargo.lock"
       - "scripts/auto-version.sh"
       - "scripts/runlib.sh"
+      - "scripts/cargo-build-cleanup.sh"
       - "scripts/family-pins.sh"
       - ".github/workflows/version-increment.yml"
       - ".github/actions/setup-rust/action.yml"
@@ -109,6 +113,7 @@ jobs:
       - name: Refresh the copied NEAT-AI-core helpers
         env:
           CANONICAL_RUNLIB_URL: https://raw.githubusercontent.com/stSoftwareAU/NEAT-AI-core/Develop/scripts/runlib.sh
+          CANONICAL_CARGO_CLEANUP_URL: https://raw.githubusercontent.com/stSoftwareAU/NEAT-AI-core/Develop/scripts/cargo-build-cleanup.sh
           CANONICAL_FAMILY_PINS_URL: https://raw.githubusercontent.com/stSoftwareAU/NEAT-AI-core/Develop/scripts/family-pins.sh
         run: |
           set -euo pipefail
@@ -136,6 +141,9 @@ jobs:
               echo "$target refreshed from NEAT-AI-core Develop"
             fi
           }
+          # The helper first: runlib.sh sources it, so runlib.sh must never be
+          # refreshed without its helper alongside.
+          sync_one "$CANONICAL_CARGO_CLEANUP_URL" scripts/cargo-build-cleanup.sh
           sync_one "$CANONICAL_RUNLIB_URL" scripts/runlib.sh
           sync_one "$CANONICAL_FAMILY_PINS_URL" scripts/family-pins.sh
 
@@ -173,7 +181,7 @@ jobs:
       #
       # `ACTIONS_PUSH` is an org-level token and matters more here than it did
       # when this commit only moved two version strings: it now also carries a
-      # moved `neat-core` release pin and two replaced helper scripts. With only
+      # moved `neat-core` release pin and three replaced helper scripts. With only
       # the default `GITHUB_TOKEN`, GitHub suppresses the workflow runs a pushed
       # commit would otherwise start (the caveat `cargo-upgrade.yml` documents),
       # so the commit becomes the PR head with no run of its own and the next
@@ -191,6 +199,7 @@ jobs:
             rebase/Cargo.toml
             Cargo.lock
             scripts/runlib.sh
+            scripts/cargo-build-cleanup.sh
             scripts/family-pins.sh
           )
           if git diff --quiet -- "${SYNCED_PATHS[@]}"; then
@@ -202,7 +211,7 @@ jobs:
           # reported to the author rather than merged as a green skip.
           if [ "$IS_SAME_REPO" != "true" ]; then
             echo "This PR needs a version bump or a helper refresh and comes from a fork, which cannot be pushed to." >&2
-            echo "Run ./scripts/family-pins.sh, re-copy scripts/runlib.sh and scripts/family-pins.sh from NEAT-AI-core Develop," >&2
+            echo "Run ./scripts/family-pins.sh, re-copy scripts/runlib.sh, scripts/cargo-build-cleanup.sh and scripts/family-pins.sh from NEAT-AI-core Develop," >&2
             echo "then ./scripts/auto-version.sh rebase/Cargo.toml <base-version> Cargo.lock, and push the result." >&2
             exit 1
           fi

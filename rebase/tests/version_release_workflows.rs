@@ -246,6 +246,7 @@ fn version_increment_watches_every_gated_path() {
         // The copied NEAT-AI-core helpers (Issue #107): a PR that edits a copy
         // is the PR whose family-sync step overwrites it.
         "scripts/runlib.sh",
+        "scripts/cargo-build-cleanup.sh",
         "scripts/family-pins.sh",
         ".github/workflows/version-increment.yml",
         // The toolchain this gate installs moved into the shared action
