@@ -63,6 +63,7 @@ on:
       - "Cargo.lock"
       - "scripts/auto-version.sh"
       - "scripts/runlib.sh"
+      - "scripts/cargo-build-cleanup.sh"
       - "scripts/family-pins.sh"
       - ".github/workflows/version-increment.yml"
       - ".github/actions/setup-rust/action.yml"
@@ -108,6 +109,7 @@ jobs:
 
       - name: Refresh the copied NEAT-AI-core helpers
         env:
+          CANONICAL_CLEANUP_URL: https://raw.githubusercontent.com/stSoftwareAU/NEAT-AI-core/Develop/scripts/cargo-build-cleanup.sh
           CANONICAL_RUNLIB_URL: https://raw.githubusercontent.com/stSoftwareAU/NEAT-AI-core/Develop/scripts/runlib.sh
           CANONICAL_FAMILY_PINS_URL: https://raw.githubusercontent.com/stSoftwareAU/NEAT-AI-core/Develop/scripts/family-pins.sh
         run: |
@@ -137,6 +139,7 @@ jobs:
             fi
           }
           sync_one "$CANONICAL_RUNLIB_URL" scripts/runlib.sh
+          sync_one "$CANONICAL_CLEANUP_URL" scripts/cargo-build-cleanup.sh
           sync_one "$CANONICAL_FAMILY_PINS_URL" scripts/family-pins.sh
 
       # The only way the `neat-core` pin moves: through this repository's own
@@ -191,6 +194,7 @@ jobs:
             rebase/Cargo.toml
             Cargo.lock
             scripts/runlib.sh
+            scripts/cargo-build-cleanup.sh
             scripts/family-pins.sh
           )
           if git diff --quiet -- "${SYNCED_PATHS[@]}"; then

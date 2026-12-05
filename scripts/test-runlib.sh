@@ -10,6 +10,8 @@
 # Never runs a real cargo build. Shims answer for `rustc` and log every `cargo`
 # invocation, so "ran no cargo command" is asserted rather than assumed.
 set -euo pipefail
+# Fixtures own their target selection independently of an enclosing quality gate.
+unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR NEAT_CARGO_CLEANUP_ROOT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"

@@ -20,12 +20,14 @@
 #   * writes the stamp `.<crate>.version` — the crate semver — beside every
 #     artefact it installs, and writes it *last*;
 #   * runs **no** `cargo` command at all when artefact and stamp already match,
-#     printing exactly one stderr line `[<crate>] already installed v<x>`.
+#     printing `[<crate>] already installed v<x>` on stderr (plus any stale
+#     output reclamation log).
 #     There is no force flag: delete the stamp to force a rebuild;
-#   * removes the checkout's `target/` after a successful install and names the
+#   * reclaims only isolated, locked scratch output after success or failure;
+#     preserves caller/configured targets and unmarked legacy output; names the
 #     path removed and the bytes freed on stderr; a build directory outside the
 #     checkout (a shared `CARGO_TARGET_DIR`) is kept, and that is reported. Any
-#     failure keeps `target/` and leaves the installed artefacts and their
+#     failure reclaims owned scratch and leaves the installed artefacts and their
 #     stamps untouched — every artefact is staged and moved into place only
 #     once all of them are ready;
 #   * honours the caller's RUSTFLAGS unchanged and sets no flags of its own;
@@ -85,6 +87,9 @@
 # the caller had set, and that any failure exits that shell rather than
 # returning to it.
 set -euo pipefail
+
+# shellcheck source=scripts/cargo-build-cleanup.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cargo-build-cleanup.sh"
 
 _runlib_die() {
   printf 'runlib: %s\n' "$*" >&2
@@ -496,7 +501,7 @@ _runlib_host_target() {
   if command -v ldd >/dev/null 2>&1; then
     ldd_version="$(ldd --version 2>&1 || true)"
   fi
-  if printf '%s' "$ldd_version" | grep -qi musl; then
+  if grep -qi musl <<<"$ldd_version"; then
     libc="musl"
   fi
   printf '%s-%s-%s' "$arch" "$os" "$libc"
@@ -911,50 +916,6 @@ _runlib_build_with_e0658_retry() {
   exit "$rc"
 }
 
-# Remove the checkout's build directory and report what that freed.
-#
-# Only the checkout's own directory is removed. `CARGO_TARGET_DIR` (or
-# `[build] target-dir`) can point cargo at a cache shared with other checkouts,
-# and deleting that would destroy builds this script never made — so a target
-# directory outside the repository is kept, and the fact is reported rather
-# than passed over in silence.
-_runlib_remove_target() {
-  local crate="$1" target_dir="$2" repo_root="$3" kilobytes bytes resolved
-  [[ -d "$target_dir" ]] || return 0
-  [[ "$target_dir" == /* ]] ||
-    _runlib_die "refusing to remove the relative target directory '$target_dir'"
-  [[ "$target_dir" != "/" ]] ||
-    _runlib_die "refusing to remove '/' as a target directory"
-  # `$PWD` is the *logical* path while cargo reports `target_directory`
-  # canonicalised, so comparing them literally made the checkout's own target/
-  # look "outside" whenever any component was a symlink — on macOS
-  # (/tmp -> /private/tmp) that is every run under /tmp. Resolve both sides
-  # first; `cd … && pwd -P` is the portable reading, with no GNU `realpath`.
-  if resolved="$(cd "$target_dir" 2>/dev/null && pwd -P)"; then
-    target_dir="$resolved"
-  fi
-  if resolved="$(cd "$repo_root" 2>/dev/null && pwd -P)"; then
-    repo_root="$resolved"
-  fi
-  case "$target_dir" in
-    "$repo_root"/*) : ;;
-    *)
-      printf '[%s] kept %s (outside the checkout %s)\n' \
-        "$crate" "$target_dir" "$repo_root" >&2
-      return 0
-      ;;
-  esac
-  # `du -sk` is the portable reading — macOS bash 3.2 has no `du -b`.
-  kilobytes="$(du -sk "$target_dir" | awk 'NR == 1 { print $1 }')"
-  if [[ ! "$kilobytes" =~ ^[0-9]+$ ]]; then
-    _runlib_die "could not measure $target_dir before removing it"
-  fi
-  bytes=$((kilobytes * 1024))
-  rm -rf "$target_dir"
-  printf '[%s] removed %s (freed %s bytes)\n' "$crate" "$target_dir" "$bytes" >&2
-  return 0
-}
-
 # macOS refuses to dlopen an unsigned dylib, and a cdylib copied out of
 # target/ still carries its build-tree install_name. Both are no-ops elsewhere.
 _runlib_macos_fixups() {
@@ -1089,6 +1050,7 @@ runlib_install() {
     _runlib_die "no Cargo.toml in $repo_root — run runlib.sh from the repository root"
 
   if _runlib_try_skip "$repo_root" "$root_manifest"; then
+    cargo_build_cleanup_sweep "$repo_root"
     return 0
   fi
 
@@ -1127,6 +1089,7 @@ runlib_install() {
   if [[ -n "$bin_name" ]]; then expects_bin=1; fi
   if [[ -n "$lib_name" ]]; then expects_lib=1; fi
   if _runlib_report_current "$crate" "$version" "$expects_bin" "$expects_lib"; then
+    cargo_build_cleanup_sweep "$repo_root"
     return 0
   fi
 
@@ -1135,6 +1098,13 @@ runlib_install() {
   # beside the `--no-deps` call above: an install that is already current
   # costs no graph resolve at all.
   _runlib_check_msrv "$manifest" "$root_manifest" "$repo_root"
+
+  cargo_build_cleanup_init "$repo_root" "$target_dir"
+  target_dir="$CARGO_TARGET_DIR"
+  trap '_runlib_cleanup_temps; cargo_build_cleanup_exit' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
 
   local -a build_args
   build_args=(build --release --package "$crate")
@@ -1160,7 +1130,6 @@ runlib_install() {
   # Everything is staged first and moved into place only once every artefact is
   # ready: a crate that ships both a bin and a cdylib must not leave the new
   # binary installed beside the old library when the library step fails.
-  trap _runlib_cleanup_temps EXIT INT TERM
   if [[ -n "$bin_name" ]]; then
     local built_bin="$release_dir/$bin_name"
     [[ -f "$built_bin" ]] || _runlib_die "the build produced no binary at $built_bin"
@@ -1235,11 +1204,11 @@ runlib_install() {
     printf '%s\n' "$version" > "$lib_dir/.${crate}.version"
   fi
 
-  _runlib_remove_target "$crate" "$target_dir" "$repo_root"
+  cargo_build_cleanup_exit
 
   # Everything is committed and stamped; nothing is left to reap.
   _RUNLIB_TEMPS=()
-  trap - EXIT INT TERM
+  trap - EXIT INT TERM HUP
 
   if [[ -n "$installed_bin" ]]; then
     printf '%s\n' "$installed_bin"
