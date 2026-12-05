@@ -129,9 +129,13 @@ success, failure or interruption and logged as
 
 - A later run, including the already-installed fast path, reclaims up to 32
   abandoned scratch runs and skips any still locked by an active build.
-- Caller targets (`CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`),
-  Cargo-configured shared targets and an unmarked legacy `target/` are
-  preserved, logged as `Rust cleanup: preserving operator/shared target <dir>`.
+- Caller targets (`CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`) and
+  Cargo-configured shared targets are preserved, logged as
+  `Rust cleanup: preserving operator/shared target <dir>`.
+- An existing legacy `target/` in the checkout is left in place without any
+  log line: owned builds simply bypass it. Unlike earlier versions, a
+  successful install no longer deletes it, so a `target/` left by an older
+  build stays until you remove it yourself (`rm -rf target`).
 - Installed binaries and stamps, toolchains, training data and run output are
   outside its scope.
 - Locking needs `flock` (or Perl on macOS); with neither, it logs a skip and

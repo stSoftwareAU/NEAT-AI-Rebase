@@ -3,8 +3,9 @@
 Cargo output that this checkout owns is now reclaimed automatically. On success
 or failure it goes when the build exits; after an interruption it goes on the
 next run. Caller-provided and shared targets, legacy `target/`, installed
-binaries, toolchains, training data and run output are left alone. Each
-decision is logged.
+binaries, toolchains, training data and run output are left alone.
+Reclaims and preserved caller/shared targets are logged. A legacy `target/`
+is kept silently in owned mode; builds just bypass it.
 
 This PR adopts NEAT-AI-core's canonical `scripts/cargo-build-cleanup.sh`
 (core `6eff108772`, `705ab2a598`) beside a byte-identical re-copy of
@@ -85,7 +86,7 @@ lock it can take. Everything else is kept:
 - locked (active) runs;
 - unmarked or symlinked runs, and a symlinked scratch root;
 - caller and Cargo-configured targets;
-- legacy `target/`;
+- legacy `target/` (kept without a log line; see Not done);
 - `$CARGO_HOME` artefacts and stamps, toolchains, training data, and run output
   (`runs/`, `rebase.json`, `experiments.jsonl`).
 
@@ -139,3 +140,11 @@ lock it can take. Everything else is kept:
   format, in cases (a) and (f).
 - Only Linux (`flock`) was exercised. The macOS Perl locking fallback was not
   run.
+- Verified gap, behaviour change: before this PR `runlib.sh` deleted the
+  checkout's `target/` after a successful install. Core's helper never
+  touches `target/`. In owned mode it keeps an unmarked legacy `target/`
+  without a log line, so a `target/` left by an earlier failed build is no
+  longer reclaimed by the next successful install. The copied helpers cannot
+  be edited here. The follow-up belongs in NEAT-AI-core: log, or one-time
+  reclaim, a legacy `target/`, then re-sync. README now documents the manual
+  `rm -rf target`.
