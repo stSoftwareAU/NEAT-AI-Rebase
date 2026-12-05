@@ -9,12 +9,18 @@ if [ -f "$HOME/.cargo/env" ]; then
   source "$HOME/.cargo/env"
 fi
 
+# Keep Cargo outputs alive through every gate, then reclaim only this run.
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=scripts/cargo-build-cleanup.sh
+source "$repo_root/scripts/cargo-build-cleanup.sh"
+cargo_build_cleanup_init "$repo_root"
+
 export RUSTFLAGS="-D warnings"
 echo "Pre-deployment Quality Check (NEAT-AI-Rebase)"
 echo "============================================="
 
 echo "Checking bash script syntax..."
-find . -name "*.sh" -type f -not -path "./target/*" -not -path "./.git/*" -exec bash -n {} \;
+find . -name "*.sh" -type f -not -path "./target/*" -not -path "./.rust-build-targets/*" -not -path "./.git/*" -exec bash -n {} \;
 
 echo "Running shellcheck on bash scripts..."
 if ! command -v shellcheck &>/dev/null; then
@@ -27,7 +33,7 @@ while IFS= read -r script; do
   if ! shellcheck -x -s bash "$script"; then
     SHELLCHECK_FAILED=1
   fi
-done < <(find . -name "*.sh" -type f -not -path "./target/*" -not -path "./.git/*")
+done < <(find . -name "*.sh" -type f -not -path "./target/*" -not -path "./.rust-build-targets/*" -not -path "./.git/*")
 if [[ "$SHELLCHECK_FAILED" -ne 0 ]]; then
   echo "shellcheck: FAILED"
   exit 1
@@ -36,6 +42,7 @@ echo "shellcheck: all scripts passed"
 
 echo "Checking scripts/runlib.sh already-installed contract (Issues #108, #107)..."
 ./scripts/test-runlib.sh
+./scripts/test-build-cleanup.sh
 
 echo "Running the #140 study receipt auditor tests (python3 standard library)..."
 if ! command -v python3 &>/dev/null; then
