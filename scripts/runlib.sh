@@ -89,6 +89,8 @@
 set -euo pipefail
 
 # shellcheck source=scripts/cargo-build-cleanup.sh
+# CI checks this helper separately rather than following external sources.
+# shellcheck disable=SC1091
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cargo-build-cleanup.sh"
 
 _runlib_die() {
