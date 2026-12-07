@@ -1,0 +1,24 @@
+name: Measure replay cohorts
+on:
+  push:
+    branches: [study/154-cohort]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - name: Build pinned scorer
+        run: |
+          git clone --quiet https://github.com/stSoftwareAU/NEAT-AI-scorer "$RUNNER_TEMP/scorer"
+          git -C "$RUNNER_TEMP/scorer" checkout --quiet dda75c168cf11aef08bfcc047e402122c3690e78
+          cargo build --manifest-path "$RUNNER_TEMP/scorer/Cargo.toml" --release --locked --bin rust_scorer
+      - name: Compare replay cohorts
+        run: |
+          cargo run --locked --example study154 -- "$RUNNER_TEMP/cases"
+          python3 scripts/study154.py "$RUNNER_TEMP/scorer/target/release/rust_scorer" "$RUNNER_TEMP/cases"
