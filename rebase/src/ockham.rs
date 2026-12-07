@@ -273,26 +273,20 @@ fn ablate_mean(
         });
     }
 
-    let mut working = target.clone();
-    working.memetic = None;
-
-    let outgoing = synapses_from(&working, uuid);
+    let outgoing = synapses_from(target, uuid);
     for syn in &outgoing {
         require_ordinary(syn)?;
-        let downstream = neuron_by_uuid(&working, &syn.to_uuid)
+        let downstream = neuron_by_uuid(target, &syn.to_uuid)
             .ok_or_else(|| Refusal::UnknownNeuron(syn.to_uuid.clone()))?;
         reject_aggregate(downstream)?;
     }
-    for syn in &synapses_to(&working, uuid) {
+    for syn in &synapses_to(target, uuid) {
         require_ordinary(syn)?;
     }
 
-    for syn in outgoing {
-        fold_bias(&mut working, &syn, mean)?;
-    }
-
+    let mut working = neat_core::ablate_mean_target(target, uuid, mean)
+        .map_err(|error| Refusal::Invalid(error.to_string()))?;
     let mut removed = vec![uuid.to_string()];
-    remove_neuron(&mut working, uuid);
     cleanup_cascade(&mut working, &mut removed)?;
     sort_synapses_canonically(&mut working);
     validate_creature(&working).map_err(|e| Refusal::Invalid(e.to_string()))?;
@@ -446,20 +440,6 @@ fn require_cleanup_replayable(working: &CreatureExport) -> Result<bool, Refusal>
         remove_neuron(&mut scratch, &neuron.uuid);
         has_work = true;
     }
-}
-
-fn fold_bias(
-    working: &mut CreatureExport,
-    syn: &SynapseExport,
-    source_value: f64,
-) -> Result<(), Refusal> {
-    let downstream = working
-        .neurons
-        .iter_mut()
-        .find(|n| n.uuid == syn.to_uuid)
-        .ok_or_else(|| Refusal::UnknownNeuron(syn.to_uuid.clone()))?;
-    downstream.bias += source_value * syn.weight;
-    Ok(())
 }
 
 fn remove_neuron(working: &mut CreatureExport, uuid: &str) {
@@ -637,6 +617,41 @@ mod tests {
             );
         }
         assert_eq!(result.synapses.len(), 2 * 2);
+    }
+
+    #[test]
+    fn mean_characterisation_preserves_sequential_rounding_and_metadata() {
+        let mut parent = two_hidden();
+        parent.neurons.last_mut().unwrap().bias = 9007199254740992.0;
+        let edge = parent
+            .synapses
+            .iter_mut()
+            .find(|s| s.from_uuid == "h_a" && s.to_uuid == "output-0")
+            .unwrap();
+        edge.weight = 1.0;
+        let mut last = edge.clone();
+        last.weight = -9007199254740992.0;
+        parent.synapses.push(last);
+        parent.memetic =
+            Some(serde_json::from_value(serde_json::json!({"biases":{},"weights":{}})).unwrap());
+        let saved = parent.clone();
+        let out = applied(
+            &removal("h_a", RemovalStrategy::MeanAblation { mean: 1.0 }),
+            &parent,
+        );
+        assert_eq!(
+            out.neurons
+                .iter()
+                .find(|n| n.uuid == "output-0")
+                .unwrap()
+                .bias
+                .to_bits(),
+            0.0f64.to_bits()
+        );
+        assert_eq!(parent, saved);
+        assert!(out.memetic.is_none());
+        assert_eq!(out.semantic_version, saved.semantic_version);
+        assert_eq!(out.forward_only, saved.forward_only);
     }
 
     #[test]
