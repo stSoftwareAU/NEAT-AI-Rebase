@@ -317,7 +317,6 @@ fn collapse_identity(
             squash: squash_name(neuron),
         });
     }
-    let bias_y = neuron.bias;
 
     let incoming = synapses_to(target, uuid);
     let outgoing = synapses_from(target, uuid);
@@ -337,29 +336,21 @@ fn collapse_identity(
         }
     }
 
-    let mut working = target.clone();
-    working.memetic = None;
-    for out in &outgoing {
-        {
-            let downstream = working
-                .neurons
-                .iter_mut()
-                .find(|n| n.uuid == out.to_uuid)
-                .ok_or_else(|| Refusal::UnknownNeuron(out.to_uuid.clone()))?;
-            downstream.bias += bias_y * out.weight;
-        }
-        for src in &incoming {
-            add_or_merge(
-                &mut working,
-                &src.from_uuid,
-                &out.to_uuid,
-                src.weight * out.weight,
-            )?;
-        }
-    }
-
+    let collapsed =
+        neat_core::collapse_identity_target(target, uuid).map_err(|error| match error {
+            neat_core::IdentityTargetError::TypedParallel {
+                from_uuid,
+                to_uuid,
+                role,
+            } => Refusal::TypedSynapse {
+                from: from_uuid,
+                to: to_uuid,
+                role,
+            },
+            other => Refusal::Invalid(other.to_string()),
+        })?;
+    let mut working = collapsed.creature;
     let mut removed = vec![uuid.to_string()];
-    remove_neuron(&mut working, uuid);
     cleanup_cascade(&mut working, &mut removed)?;
     sort_synapses_canonically(&mut working);
     validate_creature(&working).map_err(|e| Refusal::Invalid(e.to_string()))?;
@@ -468,40 +459,6 @@ fn fold_bias(
         .find(|n| n.uuid == syn.to_uuid)
         .ok_or_else(|| Refusal::UnknownNeuron(syn.to_uuid.clone()))?;
     downstream.bias += source_value * syn.weight;
-    Ok(())
-}
-
-fn add_or_merge(
-    working: &mut CreatureExport,
-    from_uuid: &str,
-    to_uuid: &str,
-    added: f64,
-) -> Result<(), Refusal> {
-    if let Some(existing) = working
-        .synapses
-        .iter_mut()
-        .find(|s| s.from_uuid == from_uuid && s.to_uuid == to_uuid && s.synapse_type.is_none())
-    {
-        existing.weight += added;
-        return Ok(());
-    }
-    if let Some(typed) = working
-        .synapses
-        .iter()
-        .find(|s| s.from_uuid == from_uuid && s.to_uuid == to_uuid && s.synapse_type.is_some())
-    {
-        return Err(Refusal::TypedSynapse {
-            from: from_uuid.into(),
-            to: to_uuid.into(),
-            role: typed.synapse_type.clone().unwrap_or_default(),
-        });
-    }
-    working.synapses.push(SynapseExport {
-        from_uuid: from_uuid.into(),
-        to_uuid: to_uuid.into(),
-        weight: added,
-        synapse_type: None,
-    });
     Ok(())
 }
 
@@ -630,6 +587,56 @@ mod tests {
             Application::Applied { creature, .. } => *creature,
             Application::AlreadyPresent => panic!("expected the removal to apply"),
         }
+    }
+
+    #[test]
+    fn target_collapse_preserves_parallel_cross_products_and_both_biases() {
+        let parent = creature(
+            2,
+            2,
+            vec![
+                neuron("hidden", "relay", 0.5, Some("IDENTITY")),
+                neuron("output", "output-0", 0.25, Some("IDENTITY")),
+                neuron("output", "output-1", -1.0, Some("IDENTITY")),
+            ],
+            vec![
+                synapse("input-0", "relay", 2.0),
+                synapse("input-1", "relay", -3.0),
+                synapse("input-0", "output-0", 5.0),
+                synapse("relay", "output-0", 4.0),
+                synapse("relay", "output-1", -2.0),
+            ],
+        );
+        let original = parent.clone();
+        let result = applied(
+            &removal("relay", RemovalStrategy::IdentityCollapse),
+            &parent,
+        );
+        assert_eq!(parent, original);
+        assert!(result.neurons.iter().all(|n| n.uuid != "relay"));
+        // 0.25 + 0.5*4, and -1 + 0.5*(-2).
+        assert_eq!(
+            result.neurons.iter().map(|n| n.bias).collect::<Vec<_>>(),
+            vec![2.25, -2.0]
+        );
+        for (from, to, expected) in [
+            ("input-0", "output-0", 13.0),
+            ("input-1", "output-0", -12.0),
+            ("input-0", "output-1", -4.0),
+            ("input-1", "output-1", 6.0),
+        ] {
+            // Existing 5 + 2*4, then the other three incoming*outgoing products.
+            assert_eq!(
+                result
+                    .synapses
+                    .iter()
+                    .find(|s| s.from_uuid == from && s.to_uuid == to)
+                    .unwrap()
+                    .weight,
+                expected
+            );
+        }
+        assert_eq!(result.synapses.len(), 2 * 2);
     }
 
     #[test]
