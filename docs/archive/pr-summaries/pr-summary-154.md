@@ -132,11 +132,13 @@ exist yet. They pass at the head.
     verdict only exists if no second pass ran.
   - `cohort_mode_is_not_authoritative_and_judge_refuses_it`
   - `the_external_scorer_passes_cohort_only_in_cohort_mode` (Unix only) uses
-    shell stubs that follow `rust_scorer`'s contract: a stem-keyed JSON map,
-    and an "old" stub that exits 2 with `error: unexpected argument
-    '--cohort' found`. It checks the arguments the real `ExternalScorer`
-    process boundary passes, and that the cause text appears in
-    `ScorerError::Failed`.
+    shell stubs that follow `rust_scorer`'s contract: a stem-keyed JSON map
+    (0.9 when asked for `--cohort`, 0.5 otherwise), and an "old" stub that
+    exits 2 with `error: unexpected argument '--cohort' found`. It asserts the
+    returned scores of `ExternalScorer::score_directory` in `Cohort` and
+    `Full` mode, that the cause text appears in `ScorerError::Failed`, and
+    that the old scorer still returns ordinary-mode scores. It records no
+    argument log, call count or order.
   - `an_old_verdict_without_verification_still_parses_and_new_ones_round_trip`
 - `rebase/src/cli.rs` (new tests, driven through `run_with` with separate
   cohort and ordinary scripts, asserting the emitted creature, `rebase.json`

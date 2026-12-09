@@ -1093,7 +1093,6 @@ mod tests {
     fn the_external_scorer_passes_cohort_only_in_cohort_mode() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let log = tmp.path().join("args.log");
         let make_stub = |name: &str, old: bool| {
             let path = tmp.path().join(name);
             let reject = if old {
@@ -1106,21 +1105,26 @@ done"#
             } else {
                 ""
             };
+            // A cohort-capable scorer answers a `--cohort` request with
+            // different numbers from an ordinary one, so the result shows
+            // which mode ran.
             let script = format!(
                 r#"#!/bin/sh
-echo "$*" >> '{log}'
 {reject}
+score=0.5
 prev=''; dir=''
-for a in "$@"; do dir="$prev"; prev="$a"; done
+for a in "$@"; do
+  if [ "$a" = "--cohort" ]; then score=0.9; fi
+  dir="$prev"; prev="$a"
+done
 out=''; sep=''
 for f in "$dir"/*.json; do
   s=$(basename "$f" .json)
-  out="$out$sep\"$s\":{{\"score\":0.5,\"error\":0.5}}"
+  out="$out$sep\"$s\":{{\"score\":$score,\"error\":0.5}}"
   sep=','
 done
 echo "{{$out}}"
-"#,
-                log = log.display()
+"#
             );
             std::fs::write(&path, script).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1136,13 +1140,12 @@ echo "{{$out}}"
             .score_directory(&creatures, tmp.path(), ScorerMode::Cohort)
             .unwrap();
         assert!(r.contains_key("baseline") && r.contains_key("single-00"));
-        new.score_directory(&creatures, tmp.path(), ScorerMode::Full)
+        assert_eq!(r["single-00"].score, 0.9);
+        let full = new
+            .score_directory(&creatures, tmp.path(), ScorerMode::Full)
             .unwrap();
-        let logged = std::fs::read_to_string(&log).unwrap();
-        let lines: Vec<&str> = logged.lines().collect();
-        assert_eq!(lines.len(), 2);
-        assert!(lines[0].starts_with("--cohort "), "{}", lines[0]);
-        assert!(!lines[1].contains("--cohort"), "{}", lines[1]);
+        assert_eq!(full["single-00"].score, 0.5);
+        assert_eq!(full["baseline"].score, 0.5);
 
         let old = ExternalScorer::new(make_stub("old_scorer", true));
         match old
@@ -1157,8 +1160,10 @@ echo "{{$out}}"
             }
             other => panic!("expected Failed, got {other}"),
         }
-        old.score_directory(&creatures, tmp.path(), ScorerMode::Full)
+        let ordinary = old
+            .score_directory(&creatures, tmp.path(), ScorerMode::Full)
             .unwrap();
+        assert_eq!(ordinary["single-00"].score, 0.5);
     }
 
     fn result_json(score: f64) -> String {
