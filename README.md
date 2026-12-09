@@ -151,8 +151,8 @@ limitations and archived-source reproduction commands.
 Cohort scoring (Issue #154) is on by default. The authoritative pass uses the
 scorer's `--cohort` mode, and a winner is confirmed by an ordinary paired pass
 of the champion and the winner before it is published. On a synthetic
-production-scale fixture that took 0.27x to 0.75x of the directory-pass time
-for the same winner and delta;
+production-scale fixture that took 0.27x to 0.72x of the directory-pass time
+for the same winner and delta (a scorer fallback, such as `--cost MAE`, costs about 1.35x; pass `--cohort-scoring false` there);
 [`docs/cohort-scoring-experiment.md`](docs/cohort-scoring-experiment.md) has
 the method, results and limits.
 

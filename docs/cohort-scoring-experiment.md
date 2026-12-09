@@ -10,8 +10,8 @@ stays the final authority, so a winner is confirmed by an ordinary paired
 directory pass of the champion and that winner before anything is published.
 The result was positive
 in both seeds and in every repeat: each MSE cohort-plus-verification run was
-faster than every directory run of the same configuration and seed, with the
-same winner and the same delta. `--cohort-scoring false` restores the previous
+faster than the directory run of the same configuration, seed and repeat, with
+the same winner and the same delta. `--cohort-scoring false` restores the previous
 single ordinary directory pass.
 
 The experiment adds no screening or replay algorithm. Screening
@@ -42,10 +42,14 @@ flowchart TD
 
 The verdict in `rebase.json` and `experiments.jsonl` carries `mode: "cohort"`
 and an optional `verification` object (`label`, `baseline`, `result`, `delta`,
-`confirmed`, `mode: "full"`). The published score tag carries the cohort-pass numbers of the winner, which
-the scorer's #683 contract makes bit-identical to scoring that creature alone,
-while the paired-pass numbers are recorded in `verification` and decide
-publication. A non-zero scorer exit during cohort scoring (the `--cohort` pass
+`confirmed`, `mode: "full"`). The verdict's `baseline`, `candidates` and
+`winner` keep the preliminary cohort-pass measurements as a record. What is
+published uses the paired pass instead: the emitted `score` and `error` tags,
+the champion and rebased scores in the `rebase` tag and the journal result
+line, and the hold message after a rejected winner all come from
+`verification`, because the final decision was made on those numbers. The
+scorer's #683 contract promises bit identity only where summation order is
+preserved, so the two passes may differ within a documented tolerance. A non-zero scorer exit during cohort scoring (the `--cohort` pass
 or its paired confirmation) makes the run rescore the whole cohort once on the
 ordinary pass; it writes a stderr line quoting the scorer's first stderr line
 and records `mode: "full"`.
@@ -102,30 +106,30 @@ Median wall time in seconds. The ratio is against the directory median;
 
 | Configuration | Directory | Cohort | Cohort + verify | Winner |
 | --- | --- | --- | --- | --- |
-| `forest-2` | 1.392 | 0.399 (0.29x) | 1.048 (0.75x) | single-00 |
-| `forest-8-cap8` | 2.548 | 0.598 (0.23x) | 1.215 (0.48x) | bundle |
-| `mixed-8-uncapped` | 3.978 | 0.995 (0.25x) | 1.507 (0.38x) | prefix-04 |
-| `forest-16-uncapped` | 8.413 | 1.834 (0.22x) | 2.497 (0.30x) | single-12 |
+| `forest-2` | 0.795 | 0.233 (0.29x) | 0.576 (0.72x) | single-00 |
+| `forest-8-cap8` | 1.650 | 0.400 (0.24x) | 0.741 (0.45x) | bundle |
+| `mixed-8-uncapped` | 2.280 | 0.644 (0.28x) | 0.963 (0.42x) | prefix-04 |
+| `forest-16-uncapped` | 5.170 | 1.135 (0.22x) | 1.459 (0.28x) | single-12 |
 
-Ranges: `forest-2` directory [1.277, 1.509], cohort + verify [0.915, 1.094];
-`forest-8-cap8` [2.455, 2.754] and [1.183, 1.237]; `mixed-8-uncapped`
-[3.531, 4.042] and [1.483, 1.639]; `forest-16-uncapped` [7.734, 9.772] and
-[2.403, 2.779].
+Ranges: `forest-2` directory [0.774, 1.083], cohort + verify [0.533, 1.007];
+`forest-8-cap8` [1.589, 2.390] and [0.686, 1.168]; `mixed-8-uncapped`
+[2.233, 2.320] and [0.898, 0.973]; `forest-16-uncapped` [5.152, 5.361] and
+[1.400, 2.377].
 
 ### Seed 683
 
 | Configuration | Directory | Cohort | Cohort + verify | Winner |
 | --- | --- | --- | --- | --- |
-| `forest-2` | 1.502 | 0.406 (0.27x) | 0.406 (0.27x) | none |
-| `forest-8-cap8` | 2.534 | 0.626 (0.25x) | 1.255 (0.50x) | single-01 |
-| `mixed-8-uncapped` | 3.625 | 0.946 (0.26x) | 1.495 (0.41x) | prefix-04 |
-| `forest-16-uncapped` | 8.590 | 1.814 (0.21x) | 2.475 (0.29x) | bundle |
+| `forest-2` | 1.224 | 0.346 (0.28x) | 0.346 (0.28x) | none |
+| `forest-8-cap8` | 2.435 | 0.556 (0.23x) | 1.038 (0.43x) | single-01 |
+| `mixed-8-uncapped` | 3.263 | 0.832 (0.26x) | 1.445 (0.44x) | prefix-04 |
+| `forest-16-uncapped` | 7.586 | 1.547 (0.20x) | 2.083 (0.27x) | bundle |
 
 `forest-2` found no winner under seed 683, so there was no verification pass
 and cohort + verify equals the cohort pass. Ranges: `forest-2` directory
-[0.894, 1.945], cohort + verify [0.281, 0.520]; `forest-8-cap8` [1.752, 3.393]
-and [0.728, 1.574]; `mixed-8-uncapped` [3.302, 3.920] and [1.465, 1.562];
-`forest-16-uncapped` [6.202, 9.116] and [1.718, 2.598].
+[0.766, 1.310], cohort + verify [0.220, 0.432]; `forest-8-cap8` [1.575, 2.495]
+and [0.685, 1.212]; `mixed-8-uncapped` [3.052, 3.406] and [1.322, 1.495];
+`forest-16-uncapped` [7.302, 7.948] and [2.021, 2.144].
 
 ## Parity
 
@@ -134,23 +138,31 @@ In every repeat of both seeds:
 - the scorer hosted the cohort for MSE configurations (the MAE configuration
   reported its fallback line instead);
 - ordering parity and winner parity were true;
-- the maximum relative score difference between modes was at most 1.1e-9;
+- the maximum relative score difference between modes was at most 1.2e-9;
 - the paired verification pass agreed with the cohort pass in every repeat
-  that had a winner;
+  that had a winner, including the MAE fallback configuration;
 - the baseline checksum was identical, and `stage()` refuses drift.
 
 ## Fallback cost
 
 When the scorer cannot host the cohort it falls back to directory mode after
-paying for the attempt. With `--cost MAE` on `forest-8-cap8`:
+paying for the attempt. Production `judge_cohort` cannot see that fallback: it
+still sees a cohort winner and runs the paired ordinary confirmation. The
+benchmark does the same, so the "Cohort (fallback)" column is the cohort call
+alone and "Cohort + verify" is the whole retained route. With `--cost MAE` on
+`forest-8-cap8` (all five repeats of both seeds named the `bundle` / `single-01`
+winner and were confirmed by the paired pass):
 
-| Seed | Directory | Cohort (fallback) | Ratio | Directory range | Cohort range |
-| --- | --- | --- | --- | --- | --- |
-| 154 | 2.795 | 3.122 | 1.12x | [2.492, 2.996] | [2.986, 3.486] |
-| 683 | 2.689 | 3.060 | 1.14x | [2.121, 3.155] | [2.597, 3.350] |
+| Seed | Directory | Cohort (fallback) | Ratio | Cohort + verify | Ratio | Directory range | Cohort + verify range |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 154 | 1.642 | 1.871 | 1.14x | 2.229 | 1.36x | [1.561, 2.393] | [2.188, 3.200] |
+| 683 | 2.548 | 2.785 | 1.09x | 3.434 | 1.35x | [1.629, 2.610] | [2.954, 3.753] |
 
-That is 12 to 14 percent overhead. A caller using a non-MSE/RMSE cost should
-pass `--cohort-scoring false`. A scorer that exits non-zero on `--cohort` outright
+The retained route therefore costs about 35 percent more than the directory
+pass here: roughly 9 to 14 percent for the failed cohort attempt and the
+fallback, plus the paired confirmation. Median delta per second was 0.74x
+(seed 154) and 0.72x (seed 683) of the directory route's. A caller using a non-MSE/RMSE cost should pass
+`--cohort-scoring false`. A scorer that exits non-zero on `--cohort` outright
 costs one failed start-up plus the ordinary pass.
 
 ## Limitations

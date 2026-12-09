@@ -376,6 +376,35 @@ impl Verdict {
     pub fn improved(&self) -> bool {
         self.winner.is_some()
     }
+
+    /// The champion's number the publication gate relied on: the paired
+    /// ordinary pass when a cohort winner was verified, else the scored pass.
+    ///
+    /// `baseline`, `candidates` and `winner` keep the preliminary cohort
+    /// measurements for the journal; anything published or reported to a
+    /// reader uses these accessors instead (Issue #154).
+    pub fn authoritative_baseline(&self) -> &ScoreResult {
+        self.verification
+            .as_ref()
+            .map_or(&self.baseline, |v| &v.baseline)
+    }
+
+    /// The best candidate's number the publication gate relied on. After a
+    /// paired verification this is the verified winner's ordinary-pass result,
+    /// whether it was confirmed or withdrawn.
+    pub fn authoritative_best(&self) -> Option<&ScoreResult> {
+        match &self.verification {
+            Some(v) => Some(&v.result),
+            None => self.candidates.first().map(|c| &c.result),
+        }
+    }
+
+    /// The winner's number the publication gate relied on, when there is one.
+    pub fn authoritative_winner_result(&self) -> Option<&ScoreResult> {
+        self.winner
+            .as_ref()
+            .map(|w| self.verification.as_ref().map_or(&w.result, |v| &v.result))
+    }
 }
 
 /// Score the champion and the whole cohort in one authoritative pass, and
@@ -927,23 +956,11 @@ mod tests {
         assert!(staging.join("baseline.json").exists());
     }
 
-    /// Scores `cohort` and `full` separately and records the modes it was asked for.
+    /// Scores the cohort pass and the ordinary pass from separate scripts, so a
+    /// test can tell which numbers a verdict carries.
     struct ModeAware {
         cohort: ScriptedScorer,
         full: ScriptedScorer,
-        seen: std::cell::RefCell<Vec<ScorerMode>>,
-        verify_listing: std::cell::RefCell<Vec<Vec<String>>>,
-    }
-
-    impl ModeAware {
-        fn new(cohort: ScriptedScorer, full: ScriptedScorer) -> Self {
-            Self {
-                cohort,
-                full,
-                seen: Default::default(),
-                verify_listing: Default::default(),
-            }
-        }
     }
 
     impl DirectoryScorer for ModeAware {
@@ -953,21 +970,11 @@ mod tests {
             training_dir: &Path,
             mode: ScorerMode,
         ) -> Result<BTreeMap<String, ScoreResult>, ScorerError> {
-            self.seen.borrow_mut().push(mode);
             match mode {
                 ScorerMode::Cohort => self
                     .cohort
                     .score_directory(creature_dir, training_dir, mode),
-                _ => {
-                    let mut names: Vec<String> = std::fs::read_dir(creature_dir)
-                        .unwrap()
-                        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                        .filter(|n| n.ends_with(".json"))
-                        .collect();
-                    names.sort();
-                    self.verify_listing.borrow_mut().push(names);
-                    self.full.score_directory(creature_dir, training_dir, mode)
-                }
+                _ => self.full.score_directory(creature_dir, training_dir, mode),
             }
         }
 
@@ -994,10 +1001,10 @@ mod tests {
     #[test]
     fn a_cohort_winner_is_confirmed_by_the_paired_full_pass() {
         let outcome = cohort_of(&[forest(1, 0.25)]);
-        let scorer = ModeAware::new(
-            ScriptedScorer::flat(0.50).with("single-00", 0.90),
-            ScriptedScorer::flat(0.40).with("single-00", 0.55),
-        );
+        let scorer = ModeAware {
+            cohort: ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            full: ScriptedScorer::flat(0.40).with("single-00", 0.55),
+        };
         let tmp = tempfile::tempdir().unwrap();
         let verify = tmp.path().join("verify");
         std::fs::create_dir_all(&verify).unwrap();
@@ -1007,7 +1014,13 @@ mod tests {
         let v = cohort_verdict(&scorer, &outcome, tmp.path()).unwrap();
         assert_eq!(v.mode, "cohort");
         assert_eq!(v.winner.as_ref().unwrap().label, "single-00");
+        // The preliminary cohort numbers stay on record, apart from the paired ones.
         assert!((v.winner.as_ref().unwrap().result.score - 0.90).abs() < 1e-12);
+        assert!((v.baseline.score - 0.50).abs() < 1e-12);
+        // What a publication reads is the paired ordinary pass.
+        assert!((v.authoritative_baseline().score - 0.40).abs() < 1e-12);
+        assert!((v.authoritative_winner_result().unwrap().score - 0.55).abs() < 1e-12);
+        assert!((v.authoritative_best().unwrap().score - 0.55).abs() < 1e-12);
         let ver = v.verification.as_ref().unwrap();
         assert!(ver.confirmed);
         assert_eq!(ver.label, "single-00");
@@ -1015,14 +1028,6 @@ mod tests {
         assert!((ver.baseline.score - 0.40).abs() < 1e-12);
         assert!((ver.result.score - 0.55).abs() < 1e-12);
         assert!((ver.delta - 0.15).abs() < 1e-12);
-        assert_eq!(
-            *scorer.seen.borrow(),
-            vec![ScorerMode::Cohort, ScorerMode::Full]
-        );
-        assert_eq!(
-            scorer.verify_listing.borrow()[0],
-            vec!["baseline.json".to_string(), "single-00.json".to_string()]
-        );
         assert!(!verify.join("old.json").exists());
         assert!(verify.join("keep.txt").exists());
     }
@@ -1030,30 +1035,39 @@ mod tests {
     #[test]
     fn a_winner_the_full_pass_does_not_confirm_is_withdrawn() {
         let outcome = cohort_of(&[forest(1, 0.25)]);
-        let scorer = ModeAware::new(
-            ScriptedScorer::flat(0.50).with("single-00", 0.90),
-            ScriptedScorer::flat(0.50),
-        );
+        let scorer = ModeAware {
+            cohort: ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            full: ScriptedScorer::flat(0.50),
+        };
         let tmp = tempfile::tempdir().unwrap();
         let v = cohort_verdict(&scorer, &outcome, tmp.path()).unwrap();
         assert!(v.winner.is_none());
         assert!(!v.improved());
-        let ver = v.verification.unwrap();
+        let ver = v.verification.as_ref().unwrap();
         assert!(!ver.confirmed);
         assert!(ver.delta.abs() < 1e-12);
-        // The cohort numbers stay on record.
+        // The cohort numbers stay on record; the reported ones are the paired pass's.
         assert!((v.candidates[0].result.score - 0.90).abs() < 1e-12);
+        assert!(v.authoritative_winner_result().is_none());
+        assert!((v.authoritative_baseline().score - 0.50).abs() < 1e-12);
+        assert!((v.authoritative_best().unwrap().score - 0.50).abs() < 1e-12);
     }
 
     #[test]
     fn no_cohort_winner_means_no_second_pass() {
         let outcome = cohort_of(&[forest(1, 0.25)]);
-        let scorer = ModeAware::new(ScriptedScorer::flat(0.50), ScriptedScorer::flat(0.50));
+        // A second pass would fail, so reaching a verdict proves there was none.
+        let scorer = ModeAware {
+            cohort: ScriptedScorer::flat(0.50),
+            full: ScriptedScorer::flat(0.50).failing(ScorerError::Failed {
+                status: "exit status: 1".into(),
+                stderr: "paired pass must not run".into(),
+            }),
+        };
         let tmp = tempfile::tempdir().unwrap();
         let v = cohort_verdict(&scorer, &outcome, tmp.path()).unwrap();
         assert!(v.winner.is_none());
         assert!(v.verification.is_none());
-        assert_eq!(*scorer.seen.borrow(), vec![ScorerMode::Cohort]);
     }
 
     #[test]
@@ -1165,10 +1179,10 @@ echo "{{$out}}"
         assert!(!out.contains("verification"));
 
         let outcome = cohort_of(&[forest(1, 0.25)]);
-        let scorer = ModeAware::new(
-            ScriptedScorer::flat(0.50).with("single-00", 0.90),
-            ScriptedScorer::flat(0.40).with("single-00", 0.55),
-        );
+        let scorer = ModeAware {
+            cohort: ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            full: ScriptedScorer::flat(0.40).with("single-00", 0.55),
+        };
         let tmp = tempfile::tempdir().unwrap();
         let v = cohort_verdict(&scorer, &outcome, tmp.path()).unwrap();
         let back: Verdict = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();

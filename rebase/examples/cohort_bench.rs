@@ -764,7 +764,7 @@ fn main() -> Res<()> {
                     &s.labels,
                     repeat,
                     &["--cost", "MAE"],
-                    false,
+                    true,
                     &mut jsonl,
                 )?;
                 samples
