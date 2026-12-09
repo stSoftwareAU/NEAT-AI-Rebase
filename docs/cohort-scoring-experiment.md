@@ -4,9 +4,11 @@
 
 **Retained, on by default.** The authoritative full-corpus pass now asks the
 scorer for its `--cohort` mode (scorer #683), which shares activation work
-across near-identical forward-only creatures. Because a cohort pass is a
-screen, a winner is then confirmed by an ordinary paired directory pass of the
-champion and that winner before anything is published. The result was positive
+across near-identical forward-only creatures. The cohort pass scores the
+full corpus and its numbers rank the cohort, but the ordinary directory call
+stays the final authority, so a winner is confirmed by an ordinary paired
+directory pass of the champion and that winner before anything is published.
+The result was positive
 in both seeds and in every repeat: each MSE cohort-plus-verification run was
 faster than every directory run of the same configuration and seed, with the
 same winner and the same delta. `--cohort-scoring false` restores the previous
@@ -24,11 +26,12 @@ flowchart TD
     A[Cohort built] --> B[stage: write every creature, re-check baseline checksum]
     B --> C[Scorer with --cohort on scoring/]
     C --> R{Scorer exits non-zero?}
-    R -- "yes: older than #683, or --gpu=on" --> O[Rescore once on the ordinary pass, mode full]
+    R -- "yes: e.g. older than #683, or --gpu=on" --> O[Rescore once on the ordinary pass, mode full]
     R -- no --> W{Winner beats champion?}
     W -- no --> H[Hold: nothing published]
     W -- yes --> V[Copy champion and winner to verify/, re-check baseline checksum]
     V --> P[Ordinary paired directory pass]
+    P -- non-zero exit --> O
     P --> K{Confirmed by more than --min-improvement?}
     K -- yes --> U[Publish population-candidate.json]
     K -- no --> H
@@ -39,8 +42,13 @@ flowchart TD
 
 The verdict in `rebase.json` and `experiments.jsonl` carries `mode: "cohort"`
 and an optional `verification` object (`label`, `baseline`, `result`, `delta`,
-`confirmed`, `mode: "full"`). A rescore after a rejected `--cohort` writes a
-stderr line quoting the scorer's first stderr line and records `mode: "full"`.
+`confirmed`, `mode: "full"`). The published score tag carries the cohort-pass numbers of the winner, which
+the scorer's #683 contract makes bit-identical to scoring that creature alone,
+while the paired-pass numbers are recorded in `verification` and decide
+publication. A non-zero scorer exit during cohort scoring (the `--cohort` pass
+or its paired confirmation) makes the run rescore the whole cohort once on the
+ordinary pass; it writes a stderr line quoting the scorer's first stderr line
+and records `mode: "full"`.
 Stale `*.json` in `verify/` are removed before each copy.
 
 A cohort the scorer cannot host (`--scorer-arg=--cost=MAE`, non-forward-only
@@ -142,8 +150,8 @@ paying for the attempt. With `--cost MAE` on `forest-8-cap8`:
 | 683 | 2.689 | 3.060 | 1.14x | [2.121, 3.155] | [2.597, 3.350] |
 
 That is 12 to 14 percent overhead. A caller using a non-MSE/RMSE cost should
-pass `--cohort-scoring false`. A scorer that rejects `--cohort` outright costs
-one failed start-up plus the ordinary pass.
+pass `--cohort-scoring false`. A scorer that exits non-zero on `--cohort` outright
+costs one failed start-up plus the ordinary pass.
 
 ## Limitations
 

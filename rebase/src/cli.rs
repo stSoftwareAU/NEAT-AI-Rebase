@@ -222,10 +222,12 @@ pub struct Cli {
     /// The cohort is scored as one shared-activation union network, which is
     /// several times cheaper than the ordinary directory call. A winner is
     /// then confirmed by a paired ordinary full-corpus pass of the champion
-    /// and the winner before it may be published (Issue #154). A scorer that
-    /// exits non-zero on the cohort pass (older than scorer Issue #683, or run
-    /// with `--scorer-arg=--gpu=on`) is rescored once on the ordinary pass;
-    /// `false` keeps the single ordinary directory pass.
+    /// and the winner before it may be published (Issue #154). A non-zero
+    /// scorer exit during cohort scoring (the `--cohort` pass or its paired
+    /// confirmation) makes the run rescore the whole cohort once on the
+    /// ordinary pass; typical causes are a scorer older than scorer Issue #683
+    /// or `--scorer-arg=--gpu=on`. Only a failure there ends the run. `false`
+    /// keeps the single ordinary directory pass.
     #[arg(long, default_value_t = true, value_name = "BOOL", action = clap::ArgAction::Set)]
     pub cohort_scoring: bool,
 }

@@ -134,9 +134,9 @@ a manual end-to-end run against `<dir>/training`.
 
 Five more work against real creatures. `harvest_bundle` recovers the bundle a
 Forests run would have filed, from the creature it published; `validate` checks
-creature JSON against the shared NEAT-AI-core contract; `cohort_bench` times the scorer's directory mode against its `--cohort` mode
-on Rebase cohorts; and `rebase_experiment`
-and `union_experiment` are the overnight harnesses — the first asks whether
+creature JSON against the shared NEAT-AI-core contract; `cohort_bench` times
+the scorer's directory mode against its `--cohort` mode on Rebase cohorts; and
+`rebase_experiment` and `union_experiment` are the overnight harnesses — the first asks whether
 rebasing a Forests creature's discoveries onto the concurrently-evolved champion
 beats publishing that creature, the second grafts every scorer-verified
 discovery the fittest creature is missing back onto it. Each carries its own
@@ -151,7 +151,7 @@ limitations and archived-source reproduction commands.
 Cohort scoring (Issue #154) is on by default. The authoritative pass uses the
 scorer's `--cohort` mode, and a winner is confirmed by an ordinary paired pass
 of the champion and the winner before it is published. On a synthetic
-production-scale fixture that took 0.30x to 0.75x of the directory-pass time
+production-scale fixture that took 0.27x to 0.75x of the directory-pass time
 for the same winner and delta;
 [`docs/cohort-scoring-experiment.md`](docs/cohort-scoring-experiment.md) has
 the method, results and limits.
@@ -182,7 +182,7 @@ neat_ai_rebase --champion <FILE> \
 | `--max-candidates` | `8` | cap on constructed candidates, excluding the baseline; `0` = uncapped |
 | `--screen-sample-rate` | off | screen each enhancement on a sub-sample first and drop what the stratum can see losing to the champion; engaged only when the cohort does not fit `--max-candidates` |
 | `--screen-held-out` | `true` | re-screen survivors on a second stratum and keep the intersection; takes an explicit `true`/`false` |
-| `--cohort-scoring` | `true` | score the authoritative pass with the scorer's `--cohort` mode, then confirm a winner with an ordinary paired pass before publishing; `false` keeps one ordinary directory pass. A scorer that rejects `--cohort` is rescored once on the ordinary pass |
+| `--cohort-scoring` | `true` | score the authoritative pass with the scorer's `--cohort` mode, then confirm a winner with an ordinary paired pass before publishing; `false` keeps one ordinary directory pass. A non-zero scorer exit during cohort scoring (the `--cohort` pass or its paired confirmation) makes the run rescore the whole cohort once on the ordinary pass, typically a scorer older than scorer #683 or `--scorer-arg=--gpu=on`; only a failure there ends the run |
 | `--dry-run` | off | build and validate candidates without scoring or emitting |
 
 > **Fetch the champion immediately before running.** Rebase loads it once and

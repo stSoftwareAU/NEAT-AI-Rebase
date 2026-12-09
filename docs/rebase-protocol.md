@@ -132,14 +132,18 @@ flowchart TD
 
 ### 5. Scorer verdict
 
-The champion and the whole cohort are scored in **one** authoritative
-full-corpus call, so every number is comparable. By default that call uses the
-scorer's `--cohort` mode (`--cohort-scoring`, Issue #154). Because a cohort
-pass is a screen, a winner is then confirmed by an ordinary paired pass of the
-champion and the winner alone, staged in `verify/`. A candidate is emitted only
-when it beats the champion by more than the configured `--min-improvement` on
-that confirmation; otherwise nothing is published. A scorer that rejects
-`--cohort` is rescored once on the ordinary pass, and `--cohort-scoring false`
+The champion and the whole cohort are scored in one full-corpus call, so every
+number is comparable. By default that call uses the scorer's `--cohort` mode
+(`--cohort-scoring`, Issue #154), whose numbers rank the cohort. The ordinary
+directory call stays the final authority, so a winner is confirmed by an
+ordinary paired pass of the champion and the winner alone, staged in
+`verify/`, before it may be published. A candidate is emitted only when it
+beats the champion by more than the configured `--min-improvement` on that
+confirmation; otherwise nothing is published. A non-zero scorer exit during
+cohort scoring (the `--cohort` pass or its paired confirmation) makes the run
+rescore the whole cohort once on the ordinary pass; typical causes are a scorer
+older than scorer #683, or `--scorer-arg=--gpu=on`, which the scorer rejects
+with `--cohort`. Only a failure there ends the run. `--cohort-scoring false`
 keeps the single ordinary pass. See
 [`cohort-scoring-experiment.md`](cohort-scoring-experiment.md).
 
