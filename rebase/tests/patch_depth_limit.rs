@@ -100,6 +100,7 @@ impl Harness {
                 harvest_from: None,
                 screen_sample_rate: None,
                 screen_held_out: false,
+                cohort_scoring: true,
                 training_data: Some(training),
                 scorer: None,
                 output_dir: Some(tmp.path().join("out")),

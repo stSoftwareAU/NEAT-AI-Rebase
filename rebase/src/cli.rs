@@ -64,7 +64,10 @@ use crate::journal::{Journal, Record, ScreenVerdict, ScreenedEnhancement};
 use crate::message::{
     NoImprovement, RebaseStamp, SourceScore, no_improvement_message, rebase_message,
 };
-use crate::scorer::{DirectoryScorer, ExternalScorer, ScoreResult, ScorerMode, Verdict, judge};
+use crate::scorer::{
+    DirectoryScorer, ExternalScorer, ScoreResult, ScorerError, ScorerMode, Verdict, judge,
+    judge_cohort,
+};
 use crate::tags::CreatureMeta;
 
 /// Exit code: a verified improvement was emitted.
@@ -213,6 +216,20 @@ pub struct Cli {
     /// drops most of the accidents before they cost a full-corpus pass.
     #[arg(long, default_value_t = true, value_name = "BOOL", action = clap::ArgAction::Set)]
     pub screen_held_out: bool,
+
+    /// Score the authoritative pass with the scorer's `--cohort` mode.
+    ///
+    /// The cohort is scored as one shared-activation union network, which is
+    /// several times cheaper than the ordinary directory call. A winner is
+    /// then confirmed by a paired ordinary full-corpus pass of the champion
+    /// and the winner before it may be published (Issue #154). A non-zero
+    /// scorer exit during cohort scoring (the `--cohort` pass or its paired
+    /// confirmation) makes the run rescore the whole cohort once on the
+    /// ordinary pass; typical causes are a scorer older than scorer Issue #683
+    /// or `--scorer-arg=--gpu=on`. Only a failure there ends the run. `false`
+    /// keeps the single ordinary directory pass.
+    #[arg(long, default_value_t = true, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub cohort_scoring: bool,
 }
 
 /// A subcommand that reads what earlier runs wrote, rather than running one.
@@ -585,14 +602,42 @@ pub fn run_with(cli: &Cli, scorer: Option<&dyn DirectoryScorer>) -> Result<i32, 
         return Ok(EXIT_NO_IMPROVEMENT);
     }
 
-    let verdict = judge(
-        scorer,
-        &outcome,
-        training_data,
-        &output_dir.join("scoring"),
-        cli.min_improvement,
-        ScorerMode::Full,
-    )
+    let ordinary = || {
+        judge(
+            scorer,
+            &outcome,
+            training_data,
+            &output_dir.join("scoring"),
+            cli.min_improvement,
+            ScorerMode::Full,
+        )
+    };
+    let verdict = if cli.cohort_scoring {
+        match judge_cohort(
+            scorer,
+            &outcome,
+            training_data,
+            &output_dir.join("scoring"),
+            &output_dir.join("verify"),
+            cli.min_improvement,
+        ) {
+            Err(ScorerError::Failed { status, stderr }) => {
+                let reason = stderr
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("no output");
+                eprintln!(
+                    "neat_ai_rebase: cohort scoring failed ({status}: {reason}); \
+                     rescoring on the ordinary directory pass"
+                );
+                ordinary()
+            }
+            other => other,
+        }
+    } else {
+        ordinary()
+    }
     .map_err(|e| RunError::failure(e.to_string()))?;
     journal
         .append(&Record::Verdict(Box::new(verdict.clone())))
@@ -640,10 +685,13 @@ pub fn run_with(cli: &Cli, scorer: Option<&dyn DirectoryScorer>) -> Result<i32, 
             // with this run's own numbers.
             let mut meta = champion_meta.clone();
             meta.retain_neurons(&creature.creature);
+            let measured = verdict
+                .authoritative_winner_result()
+                .unwrap_or(&winner.result);
             let stamp = RebaseStamp {
-                score: winner.result.score,
-                error: winner.result.error,
-                champion_score: verdict.baseline.score,
+                score: measured.score,
+                error: measured.error,
+                champion_score: verdict.authoritative_baseline().score,
                 source_score: SourceScore::Claimed(claimed_score),
                 applied: winner.applied_ids.len(),
                 label: &winner.label,
@@ -670,8 +718,8 @@ pub fn run_with(cli: &Cli, scorer: Option<&dyn DirectoryScorer>) -> Result<i32, 
         None => (
             None,
             no_improvement_message(&NoImprovement {
-                champion_score: verdict.baseline.score,
-                best_score: verdict.candidates.first().map(|c| c.result.score),
+                champion_score: verdict.authoritative_baseline().score,
+                best_score: verdict.authoritative_best().map(|r| r.score),
                 source_score: SourceScore::Claimed(claimed_score),
                 attempted: summary
                     .candidates
@@ -1063,7 +1111,7 @@ mod tests {
     use crate::enhancement::{Payload, ProducerContext};
     use crate::fixtures::{evolved_descendant, linear_hidden_creature};
     use crate::patch::{Node, Patch, Provenance};
-    use crate::scorer::ScriptedScorer;
+    use crate::scorer::{ScorerError, ScriptedScorer};
     use crate::tags::Tag;
     use clap::CommandFactory;
     use std::collections::HashSet;
@@ -1108,6 +1156,7 @@ mod tests {
                 harvest_from: None,
                 screen_sample_rate: None,
                 screen_held_out: true,
+                cohort_scoring: true,
                 training_data: Some(training),
                 scorer: None,
                 output_dir: Some(tmp.path().join("out")),
@@ -1802,9 +1851,245 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.scorer_args, vec!["--gpu=off"]);
+        assert!(cli.cohort_scoring, "cohort scoring is the default");
+        let off = Cli::try_parse_from([
+            "neat_ai_rebase",
+            "--champion",
+            "champion.json",
+            "--enhancements",
+            "bundle.json",
+            "--training-data",
+            "training/",
+            "--output-dir",
+            "runs/first",
+            "--cohort-scoring",
+            "false",
+        ])
+        .unwrap();
+        assert!(!off.cohort_scoring);
         assert_eq!(cli.max_candidates, 8);
         assert!(!cli.dry_run);
         assert!(cli.command.is_none(), "no subcommand: this is a rebase run");
+    }
+
+    /// Scores the cohort pass and the ordinary pass from separate scripts, so
+    /// the numbers a run publishes show which pass they came from.
+    struct ModeScorer {
+        cohort: ScriptedScorer,
+        full: ScriptedScorer,
+    }
+
+    impl DirectoryScorer for ModeScorer {
+        fn score_directory(
+            &self,
+            creature_dir: &Path,
+            training_dir: &Path,
+            mode: ScorerMode,
+        ) -> Result<BTreeMap<String, ScoreResult>, ScorerError> {
+            let script = if mode == ScorerMode::Cohort {
+                &self.cohort
+            } else {
+                &self.full
+            };
+            script.score_directory(creature_dir, training_dir, mode)
+        }
+
+        fn identity(&self) -> String {
+            "mode-scorer".into()
+        }
+    }
+
+    fn winning_harness() -> Harness {
+        let champion = evolved_descendant(2.0, 0.5);
+        let h = harness(&champion);
+        write_bundle(
+            &h.enhancements.join("bundle.json"),
+            vec![forest(&h.corpus_identity, 1, 0.25)],
+        );
+        h
+    }
+
+    /// A scorer that predates `--cohort`.
+    fn old_scorer_error() -> ScorerError {
+        ScorerError::Failed {
+            status: "exit status: 2".into(),
+            stderr: "\nerror: unexpected argument '--cohort' found\nusage".into(),
+        }
+    }
+
+    /// The one-line story the journal recorded for the run.
+    fn journal_detail(cli: &Cli) -> String {
+        let text = std::fs::read_to_string(out(cli).join("experiments.jsonl")).unwrap();
+        text.lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["record"] == "result")
+            .filter_map(|v| v["detail"].as_str().map(str::to_string))
+            .next_back()
+            .expect("a result record with a detail")
+    }
+
+    fn emitted_meta(cli: &Cli) -> CreatureMeta {
+        let text = std::fs::read_to_string(out(cli).join("population-candidate.json")).unwrap();
+        CreatureMeta::from_json(&text)
+    }
+
+    /// Issue #154: the default authoritative pass is the cohort pass, and what
+    /// is published is the paired ordinary confirmation's measurement, not the
+    /// cohort's.
+    #[test]
+    fn a_confirmed_cohort_winner_is_published_with_the_paired_numbers() {
+        let h = winning_harness();
+        let scorer = ModeScorer {
+            cohort: ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            full: ScriptedScorer::flat(0.40).with("single-00", 0.55),
+        };
+        assert_eq!(run_with(&h.cli, Some(&scorer)).unwrap(), EXIT_IMPROVED);
+
+        let verdict = summary(out(&h.cli)).verdict.unwrap();
+        assert_eq!(verdict.mode, "cohort");
+        let ver = verdict.verification.expect("a paired verification");
+        assert!(ver.confirmed);
+        assert_eq!(ver.mode, "full");
+
+        let meta = emitted_meta(&h.cli);
+        assert!((meta.score().unwrap() - 0.55).abs() < 1e-12);
+        let error: f64 = meta.get("error").unwrap().parse().unwrap();
+        assert!((error - 0.45).abs() < 1e-12);
+        let tag = meta.get("rebase").unwrap();
+        assert!(
+            tag.contains("champion 0.400000 → rebased 0.550000"),
+            "{tag}"
+        );
+        assert!(!tag.contains("0.900000"), "{tag}");
+        let detail = journal_detail(&h.cli);
+        assert!(
+            detail.contains("champion 0.400000 → rebased 0.550000"),
+            "{detail}"
+        );
+    }
+
+    /// A cohort winner the paired pass does not confirm is a hold, reported
+    /// from the paired numbers.
+    #[test]
+    fn a_cohort_winner_the_paired_pass_rejects_is_held_and_reported_from_the_paired_numbers() {
+        let mut h = winning_harness();
+        h.cli.min_improvement = 1e-3;
+        let scorer = ModeScorer {
+            cohort: ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            full: ScriptedScorer::flat(0.40).with("single-00", 0.4004),
+        };
+        assert_eq!(
+            run_with(&h.cli, Some(&scorer)).unwrap(),
+            EXIT_NO_IMPROVEMENT
+        );
+        assert!(!out(&h.cli).join("population-candidate.json").exists());
+        let s = summary(out(&h.cli));
+        assert_eq!(s.status, "noImprovement");
+        assert!(s.emitted_checksum.is_none());
+        let ver = s
+            .verdict
+            .unwrap()
+            .verification
+            .expect("a paired verification");
+        assert!(!ver.confirmed);
+        let detail = journal_detail(&h.cli);
+        assert!(detail.contains("champion 0.400000 held"), "{detail}");
+        assert!(detail.contains("best candidate 0.400400"), "{detail}");
+        assert!(detail.contains("under the"), "{detail}");
+        assert!(!detail.contains("0.900000"), "{detail}");
+    }
+
+    /// The report reads the paired ordinary pass's delta, not the preliminary
+    /// cohort one, for a confirmed winner (Issue #154).
+    #[test]
+    fn the_report_carries_the_paired_delta_of_a_confirmed_cohort_winner() {
+        let h = winning_harness();
+        let scorer = ModeScorer {
+            cohort: ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            full: ScriptedScorer::flat(0.40).with("single-00", 0.55),
+        };
+        assert_eq!(run_with(&h.cli, Some(&scorer)).unwrap(), EXIT_IMPROVED);
+        let report = crate::report::read_one(&out(&h.cli).join("experiments.jsonl")).unwrap();
+        assert_eq!(report.runs_with_a_winner, 1);
+        assert_eq!(report.best_vs_champion.len(), 1);
+        assert!(
+            (report.best_vs_champion[0] - 0.15).abs() < 1e-9,
+            "{:?}",
+            report.best_vs_champion
+        );
+    }
+
+    /// A withdrawn winner is reported from the paired pass too, not as the
+    /// cohort's large preliminary gain.
+    #[test]
+    fn the_report_carries_the_paired_delta_of_a_withdrawn_cohort_winner() {
+        let mut h = winning_harness();
+        h.cli.min_improvement = 1e-3;
+        let scorer = ModeScorer {
+            cohort: ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            full: ScriptedScorer::flat(0.40).with("single-00", 0.4004),
+        };
+        assert_eq!(
+            run_with(&h.cli, Some(&scorer)).unwrap(),
+            EXIT_NO_IMPROVEMENT
+        );
+        let report = crate::report::read_one(&out(&h.cli).join("experiments.jsonl")).unwrap();
+        assert_eq!(report.runs_with_a_winner, 0);
+        assert_eq!(report.best_vs_champion.len(), 1);
+        assert!(
+            (report.best_vs_champion[0] - 0.0004).abs() < 1e-9,
+            "{:?}",
+            report.best_vs_champion
+        );
+    }
+
+    /// A scorer that predates `--cohort` is rescored once on the ordinary pass.
+    #[test]
+    fn a_scorer_that_rejects_cohort_is_rescored_on_the_ordinary_pass() {
+        let h = winning_harness();
+        let scorer = ModeScorer {
+            cohort: ScriptedScorer::flat(0.10).failing(old_scorer_error()),
+            full: ScriptedScorer::flat(0.50).with("single-00", 0.60),
+        };
+        assert_eq!(run_with(&h.cli, Some(&scorer)).unwrap(), EXIT_IMPROVED);
+        let verdict = summary(out(&h.cli)).verdict.unwrap();
+        assert_eq!(verdict.mode, "full");
+        assert!(verdict.verification.is_none());
+        let meta = emitted_meta(&h.cli);
+        assert!((meta.score().unwrap() - 0.60).abs() < 1e-12);
+    }
+
+    /// A scorer that fails every ordinary pass ends the run: no silent publish.
+    #[test]
+    fn a_failure_on_the_ordinary_pass_ends_the_run() {
+        let h = winning_harness();
+        let scorer = ModeScorer {
+            cohort: ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            full: ScriptedScorer::flat(0.50).failing(ScorerError::Failed {
+                status: "exit status: 1".into(),
+                stderr: "boom".into(),
+            }),
+        };
+        assert!(run_with(&h.cli, Some(&scorer)).is_err());
+        assert!(!out(&h.cli).join("population-candidate.json").exists());
+    }
+
+    #[test]
+    fn cohort_scoring_off_keeps_the_single_ordinary_pass() {
+        let mut h = winning_harness();
+        h.cli.cohort_scoring = false;
+        // Any cohort call would fail the run, so success proves it was not made.
+        let scorer = ModeScorer {
+            cohort: ScriptedScorer::flat(0.10).failing(ScorerError::Failed {
+                status: "exit status: 1".into(),
+                stderr: "cohort must not run".into(),
+            }),
+            full: ScriptedScorer::flat(0.50).with("single-00", 0.60),
+        };
+        assert_eq!(run_with(&h.cli, Some(&scorer)).unwrap(), EXIT_IMPROVED);
+        let verdict = summary(out(&h.cli)).verdict.unwrap();
+        assert_eq!(verdict.mode, "full");
+        assert!(verdict.verification.is_none());
     }
 
     /// Issue #38: the journals a soak wrote have to be readable back.

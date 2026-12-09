@@ -444,6 +444,7 @@ fn the_cli_publishes_b_plus_delta_and_leaves_its_inputs_alone() {
         harvest_from: None,
         screen_sample_rate: None,
         screen_held_out: true,
+        cohort_scoring: true,
         training_data: Some(training),
         scorer: None,
         output_dir: Some(output_dir.clone()),

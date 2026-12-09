@@ -99,4 +99,7 @@ pub use enhancement::{
 pub use patch::Patch;
 pub use patch_log::{PatchLog, PatchLogError};
 pub use prune_log::{PruneLog, PruneLogError};
-pub use scorer::{DirectoryScorer, ExternalScorer, ScoreResult, ScorerError, Verdict, judge};
+pub use scorer::{
+    DirectoryScorer, ExternalScorer, PairedVerification, ScoreResult, ScorerError, Verdict, judge,
+    judge_cohort,
+};

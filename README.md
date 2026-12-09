@@ -132,10 +132,11 @@ Two examples build runnable fixtures without a real corpus or champion:
 `cargo run --example make_fixture -- <dir>` writes a champion and a bundle for
 a manual end-to-end run against `<dir>/training`.
 
-Four more work against real creatures. `harvest_bundle` recovers the bundle a
+Five more work against real creatures. `harvest_bundle` recovers the bundle a
 Forests run would have filed, from the creature it published; `validate` checks
-creature JSON against the shared NEAT-AI-core contract; and `rebase_experiment`
-and `union_experiment` are the overnight harnesses — the first asks whether
+creature JSON against the shared NEAT-AI-core contract; `cohort_bench` times
+the scorer's directory mode against its `--cohort` mode on Rebase cohorts; and
+`rebase_experiment` and `union_experiment` are the overnight harnesses — the first asks whether
 rebasing a Forests creature's discoveries onto the concurrently-evolved champion
 beats publishing that creature, the second grafts every scorer-verified
 discovery the fittest creature is missing back onto it. Each carries its own
@@ -147,6 +148,14 @@ the registered maintenance rule. Ordinary replay and screening are unchanged.
 [`docs/ledger-experiment.md`](docs/ledger-experiment.md) records the results,
 limitations and archived-source reproduction commands.
 
+Cohort scoring (Issue #154) is on by default. The authoritative pass uses the
+scorer's `--cohort` mode, and a winner is confirmed by an ordinary paired pass
+of the champion and the winner before it is published. On a synthetic
+production-scale fixture that took 0.27x to 0.72x of the directory-pass time
+for the same winner and delta (a scorer fallback, such as `--cost MAE`, costs about 1.35x; pass `--cohort-scoring false` there);
+[`docs/cohort-scoring-experiment.md`](docs/cohort-scoring-experiment.md) has
+the method, results and limits.
+
 ### Command line
 
 ```text
@@ -156,6 +165,7 @@ neat_ai_rebase --champion <FILE> \
                [--scorer <PATH>] [--scorer-arg <ARG>]... \
                [--min-improvement <DELTA>] [--max-candidates <N>] \
                [--screen-sample-rate <RATE>] [--screen-held-out <BOOL>] \
+               [--cohort-scoring <BOOL>] \
                [--dry-run]
 ```
 
@@ -172,6 +182,7 @@ neat_ai_rebase --champion <FILE> \
 | `--max-candidates` | `8` | cap on constructed candidates, excluding the baseline; `0` = uncapped |
 | `--screen-sample-rate` | off | screen each enhancement on a sub-sample first and drop what the stratum can see losing to the champion; engaged only when the cohort does not fit `--max-candidates` |
 | `--screen-held-out` | `true` | re-screen survivors on a second stratum and keep the intersection; takes an explicit `true`/`false` |
+| `--cohort-scoring` | `true` | score the authoritative pass with the scorer's `--cohort` mode, then confirm a winner with an ordinary paired pass before publishing; `false` keeps one ordinary directory pass. A non-zero scorer exit during cohort scoring (the `--cohort` pass or its paired confirmation) makes the run rescore the whole cohort once on the ordinary pass, typically a scorer older than scorer #683 or `--scorer-arg=--gpu=on`; only a failure there ends the run |
 | `--dry-run` | off | build and validate candidates without scoring or emitting |
 
 > **Fetch the champion immediately before running.** Rebase loads it once and
@@ -301,6 +312,7 @@ comparison depends on it, and the staging directory is deleted on the way out
 | `rebase.json` | always — the full summary, verdict included |
 | `experiments.jsonl` | always — append-only journal for unattended diagnostics, read back by `neat_ai_rebase report` |
 | `scoring/` | always — the creature files handed to the scorer, one per cohort member, kept for diagnosis |
+| `verify/` | when the cohort pass names a winner — copies of the champion and the winner for the paired confirmation pass |
 
 | Exit code | Meaning |
 | --- | --- |
@@ -433,6 +445,7 @@ rather than on a variance estimate.
 | [`docs/failure-model.md`](docs/failure-model.md) | every fail-closed case, and what is safe to retry |
 | [`docs/integration.md`](docs/integration.md) | the producer checklist, with worked Forest and Ockham examples |
 | [`docs/ledger-experiment.md`](docs/ledger-experiment.md) | completed paired study, removal decision, evidence and archived reproduction |
+| [`docs/cohort-scoring-experiment.md`](docs/cohort-scoring-experiment.md) | directory versus `--cohort` scoring benchmark, retained decision and reproduction |
 
 ## Relationship to other projects
 
