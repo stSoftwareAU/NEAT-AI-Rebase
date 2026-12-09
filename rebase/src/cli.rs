@@ -64,7 +64,10 @@ use crate::journal::{Journal, Record, ScreenVerdict, ScreenedEnhancement};
 use crate::message::{
     NoImprovement, RebaseStamp, SourceScore, no_improvement_message, rebase_message,
 };
-use crate::scorer::{DirectoryScorer, ExternalScorer, ScoreResult, ScorerMode, Verdict, judge};
+use crate::scorer::{
+    DirectoryScorer, ExternalScorer, ScoreResult, ScorerError, ScorerMode, Verdict, judge,
+    judge_cohort,
+};
 use crate::tags::CreatureMeta;
 
 /// Exit code: a verified improvement was emitted.
@@ -213,6 +216,18 @@ pub struct Cli {
     /// drops most of the accidents before they cost a full-corpus pass.
     #[arg(long, default_value_t = true, value_name = "BOOL", action = clap::ArgAction::Set)]
     pub screen_held_out: bool,
+
+    /// Score the authoritative pass with the scorer's `--cohort` mode.
+    ///
+    /// The cohort is scored as one shared-activation union network, which is
+    /// several times cheaper than the ordinary directory call. A winner is
+    /// then confirmed by a paired ordinary full-corpus pass of the champion
+    /// and the winner before it may be published (Issue #154). A scorer that
+    /// exits non-zero on the cohort pass (older than scorer Issue #683, or run
+    /// with `--scorer-arg=--gpu=on`) is rescored once on the ordinary pass;
+    /// `false` keeps the single ordinary directory pass.
+    #[arg(long, default_value_t = true, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub cohort_scoring: bool,
 }
 
 /// A subcommand that reads what earlier runs wrote, rather than running one.
@@ -585,14 +600,42 @@ pub fn run_with(cli: &Cli, scorer: Option<&dyn DirectoryScorer>) -> Result<i32, 
         return Ok(EXIT_NO_IMPROVEMENT);
     }
 
-    let verdict = judge(
-        scorer,
-        &outcome,
-        training_data,
-        &output_dir.join("scoring"),
-        cli.min_improvement,
-        ScorerMode::Full,
-    )
+    let ordinary = || {
+        judge(
+            scorer,
+            &outcome,
+            training_data,
+            &output_dir.join("scoring"),
+            cli.min_improvement,
+            ScorerMode::Full,
+        )
+    };
+    let verdict = if cli.cohort_scoring {
+        match judge_cohort(
+            scorer,
+            &outcome,
+            training_data,
+            &output_dir.join("scoring"),
+            &output_dir.join("verify"),
+            cli.min_improvement,
+        ) {
+            Err(ScorerError::Failed { status, stderr }) => {
+                let reason = stderr
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("no output");
+                eprintln!(
+                    "neat_ai_rebase: cohort scoring failed ({status}: {reason}); \
+                     rescoring on the ordinary directory pass"
+                );
+                ordinary()
+            }
+            other => other,
+        }
+    } else {
+        ordinary()
+    }
     .map_err(|e| RunError::failure(e.to_string()))?;
     journal
         .append(&Record::Verdict(Box::new(verdict.clone())))
@@ -1063,7 +1106,7 @@ mod tests {
     use crate::enhancement::{Payload, ProducerContext};
     use crate::fixtures::{evolved_descendant, linear_hidden_creature};
     use crate::patch::{Node, Patch, Provenance};
-    use crate::scorer::ScriptedScorer;
+    use crate::scorer::{ScorerError, ScriptedScorer};
     use crate::tags::Tag;
     use clap::CommandFactory;
     use std::collections::HashSet;
@@ -1108,6 +1151,7 @@ mod tests {
                 harvest_from: None,
                 screen_sample_rate: None,
                 screen_held_out: true,
+                cohort_scoring: true,
                 training_data: Some(training),
                 scorer: None,
                 output_dir: Some(tmp.path().join("out")),
@@ -1802,9 +1846,121 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.scorer_args, vec!["--gpu=off"]);
+        assert!(cli.cohort_scoring, "cohort scoring is the default");
+        let off = Cli::try_parse_from([
+            "neat_ai_rebase",
+            "--champion",
+            "champion.json",
+            "--enhancements",
+            "bundle.json",
+            "--training-data",
+            "training/",
+            "--output-dir",
+            "runs/first",
+            "--cohort-scoring",
+            "false",
+        ])
+        .unwrap();
+        assert!(!off.cohort_scoring);
         assert_eq!(cli.max_candidates, 8);
         assert!(!cli.dry_run);
         assert!(cli.command.is_none(), "no subcommand: this is a rebase run");
+    }
+
+    /// Records the modes it is asked for; `cohort` may be told to fail.
+    struct ModeLog {
+        inner: ScriptedScorer,
+        fail_cohort: bool,
+        seen: std::cell::RefCell<Vec<ScorerMode>>,
+    }
+
+    impl ModeLog {
+        fn new(inner: ScriptedScorer, fail_cohort: bool) -> Self {
+            Self {
+                inner,
+                fail_cohort,
+                seen: Default::default(),
+            }
+        }
+    }
+
+    impl DirectoryScorer for ModeLog {
+        fn score_directory(
+            &self,
+            creature_dir: &Path,
+            training_dir: &Path,
+            mode: ScorerMode,
+        ) -> Result<BTreeMap<String, ScoreResult>, ScorerError> {
+            self.seen.borrow_mut().push(mode);
+            if self.fail_cohort && mode == ScorerMode::Cohort {
+                return Err(ScorerError::Failed {
+                    status: "exit status: 2".into(),
+                    stderr: "\nerror: unexpected argument '--cohort' found\nusage".into(),
+                });
+            }
+            self.inner.score_directory(creature_dir, training_dir, mode)
+        }
+
+        fn identity(&self) -> String {
+            "mode-log".into()
+        }
+    }
+
+    fn winning_harness() -> Harness {
+        let champion = evolved_descendant(2.0, 0.5);
+        let h = harness(&champion);
+        write_bundle(
+            &h.enhancements.join("bundle.json"),
+            vec![forest(&h.corpus_identity, 1, 0.25)],
+        );
+        h
+    }
+
+    /// Issue #154: the default authoritative pass is the cohort pass, and a
+    /// winner is published only with its paired ordinary confirmation.
+    #[test]
+    fn the_default_run_scores_as_a_cohort_and_confirms_the_winner() {
+        let h = winning_harness();
+        let scorer = ModeLog::new(ScriptedScorer::flat(0.50).with("single-00", 0.60), false);
+        assert_eq!(run_with(&h.cli, Some(&scorer)).unwrap(), EXIT_IMPROVED);
+        assert_eq!(
+            *scorer.seen.borrow(),
+            vec![ScorerMode::Cohort, ScorerMode::Full]
+        );
+        let verdict = summary(out(&h.cli)).verdict.unwrap();
+        assert_eq!(verdict.mode, "cohort");
+        let ver = verdict.verification.expect("a paired verification");
+        assert!(ver.confirmed);
+        assert_eq!(ver.mode, "full");
+        assert!(out(&h.cli).join("population-candidate.json").exists());
+    }
+
+    /// A scorer that predates `--cohort` is rescored once on the ordinary pass.
+    #[test]
+    fn a_scorer_that_rejects_cohort_is_rescored_on_the_ordinary_pass() {
+        let h = winning_harness();
+        let scorer = ModeLog::new(ScriptedScorer::flat(0.50).with("single-00", 0.60), true);
+        assert_eq!(run_with(&h.cli, Some(&scorer)).unwrap(), EXIT_IMPROVED);
+        assert_eq!(
+            *scorer.seen.borrow(),
+            vec![ScorerMode::Cohort, ScorerMode::Full]
+        );
+        let verdict = summary(out(&h.cli)).verdict.unwrap();
+        assert_eq!(verdict.mode, "full");
+        assert!(verdict.verification.is_none());
+        assert!(out(&h.cli).join("population-candidate.json").exists());
+    }
+
+    #[test]
+    fn cohort_scoring_off_keeps_the_single_ordinary_pass() {
+        let mut h = winning_harness();
+        h.cli.cohort_scoring = false;
+        let scorer = ModeLog::new(ScriptedScorer::flat(0.50).with("single-00", 0.60), false);
+        assert_eq!(run_with(&h.cli, Some(&scorer)).unwrap(), EXIT_IMPROVED);
+        assert_eq!(*scorer.seen.borrow(), vec![ScorerMode::Full]);
+        let verdict = summary(out(&h.cli)).verdict.unwrap();
+        assert_eq!(verdict.mode, "full");
+        assert!(verdict.verification.is_none());
     }
 
     /// Issue #38: the journals a soak wrote have to be readable back.

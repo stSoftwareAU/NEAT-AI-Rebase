@@ -133,8 +133,15 @@ flowchart TD
 ### 5. Scorer verdict
 
 The champion and the whole cohort are scored in **one** authoritative
-full-corpus call, so every number is comparable. A candidate is emitted only
-when it beats the champion by more than the configured `--min-improvement`.
+full-corpus call, so every number is comparable. By default that call uses the
+scorer's `--cohort` mode (`--cohort-scoring`, Issue #154). Because a cohort
+pass is a screen, a winner is then confirmed by an ordinary paired pass of the
+champion and the winner alone, staged in `verify/`. A candidate is emitted only
+when it beats the champion by more than the configured `--min-improvement` on
+that confirmation; otherwise nothing is published. A scorer that rejects
+`--cohort` is rescored once on the ordinary pass, and `--cohort-scoring false`
+keeps the single ordinary pass. See
+[`cohort-scoring-experiment.md`](cohort-scoring-experiment.md).
 
 A tie is not a win: replacing the champion with an equal-scoring creature costs
 a population slot and buys nothing.

@@ -63,7 +63,9 @@ impl DirectoryScorer for ByMode {
         mode: ScorerMode,
     ) -> Result<BTreeMap<String, ScoreResult>, ScorerError> {
         match mode {
-            ScorerMode::Full => self.full.score_directory(creature_dir, training_dir, mode),
+            ScorerMode::Full | ScorerMode::Cohort => {
+                self.full.score_directory(creature_dir, training_dir, mode)
+            }
             ScorerMode::Sample { .. } => {
                 self.sample
                     .score_directory(creature_dir, training_dir, mode)
@@ -117,6 +119,7 @@ impl Harness {
                 harvest_from: None,
                 screen_sample_rate: Some(0.05),
                 screen_held_out: true,
+                cohort_scoring: true,
                 training_data: Some(training),
                 scorer: None,
                 output_dir: Some(tmp.path().join("out")),

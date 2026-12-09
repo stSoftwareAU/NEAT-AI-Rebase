@@ -111,7 +111,9 @@ about the bundle.
 ### Scorer failure
 
 Spawn failure, non-zero exit, malformed output, a missing `baseline` entry, a
-missing candidate entry, or a non-finite number. All of them mean the same
+missing candidate entry, or a non-finite number. A non-zero exit on the
+`--cohort` pass alone is not a failure: the run rescores once on the ordinary
+pass, and only a failure there ends it. All of them mean the same
 thing: there is no trustworthy verdict, so nothing is emitted.
 
 *Retry:* yes — this is the one class that is usually transient. Re-fetch the

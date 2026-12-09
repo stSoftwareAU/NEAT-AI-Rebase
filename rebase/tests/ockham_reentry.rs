@@ -123,6 +123,7 @@ impl Harness {
                 harvest_from: None,
                 screen_sample_rate: None,
                 screen_held_out: true,
+                cohort_scoring: true,
                 training_data: Some(training),
                 scorer: None,
                 output_dir: Some(output_dir),
@@ -426,7 +427,11 @@ fn every_outcome_is_journalled_with_provenance() {
 
     let verdict = record("verdict");
     assert_eq!(verdict["championChecksum"], opening["championChecksum"]);
-    assert_eq!(verdict["mode"], "full");
+    // The CLI default is the cohort pass (Issue #154), confirmed by a paired
+    // ordinary full-corpus pass.
+    assert_eq!(verdict["mode"], "cohort");
+    assert_eq!(verdict["verification"]["confirmed"], true);
+    assert_eq!(verdict["verification"]["mode"], "full");
 
     let result = record("result");
     assert_eq!(result["status"], "improved");

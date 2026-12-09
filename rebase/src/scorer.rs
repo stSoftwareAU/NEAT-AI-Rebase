@@ -66,13 +66,22 @@ pub struct ScoreResult {
 
 /// How the scorer is asked to run.
 ///
-/// Only [`ScorerMode::Full`] is authoritative. Rebase always judges on the
+/// Only [`ScorerMode::Full`] is authoritative on its own. Rebase judges on the
 /// full corpus; the sampled mode exists so a caller can screen cheaply before
-/// paying for the real pass, and its result may never promote anything.
+/// paying for the real pass, and its result may never promote anything. The
+/// cohort mode ranks the full corpus cheaply, but [`judge_cohort`] confirms a
+/// winner with an ordinary [`ScorerMode::Full`] pass before it may be
+/// published.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ScorerMode {
-    /// Full canonical corpus — the only authoritative mode.
+    /// Full canonical corpus, scored by the ordinary directory call — the only
+    /// authoritative mode.
     Full,
+    /// Full canonical corpus scored as one shared-activation union
+    /// (`rust_scorer --cohort`, scorer Issue #683). The numbers rank the
+    /// cohort, but a winner is only published after [`judge_cohort`]'s paired
+    /// ordinary [`ScorerMode::Full`] pass confirms it (Issue #154).
+    Cohort,
     /// Record sub-sampling — a cheap, explicitly non-authoritative screen.
     Sample {
         /// Rate in `(0, 1)`.
@@ -92,6 +101,7 @@ impl ScorerMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::Full => "full",
+            Self::Cohort => "cohort",
             Self::Sample { .. } => "sample",
         }
     }
@@ -249,11 +259,17 @@ impl DirectoryScorer for ExternalScorer {
         mode: ScorerMode,
     ) -> Result<BTreeMap<String, ScoreResult>, ScorerError> {
         let mut cmd = Command::new(&self.binary);
-        if let ScorerMode::Sample { rate, phase } = mode {
-            cmd.arg("--sample-rate")
-                .arg(format!("{rate}"))
-                .arg("--sample-phase")
-                .arg(phase.to_string());
+        match mode {
+            ScorerMode::Full => {}
+            ScorerMode::Cohort => {
+                cmd.arg("--cohort");
+            }
+            ScorerMode::Sample { rate, phase } => {
+                cmd.arg("--sample-rate")
+                    .arg(format!("{rate}"))
+                    .arg("--sample-phase")
+                    .arg(phase.to_string());
+            }
         }
         cmd.args(&self.extra_args);
         cmd.arg(creature_dir).arg(training_dir);
@@ -327,6 +343,32 @@ pub struct Verdict {
     /// Backend the scorer reported for the baseline, when it reported one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scorer_backend: Option<String>,
+    /// The paired ordinary full-corpus confirmation of a cohort-pass winner
+    /// (Issue #154). Absent when no winner reached that stage, and in verdicts
+    /// written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<PairedVerification>,
+}
+
+/// The ordinary full-corpus pass that confirms (or withdraws) a cohort winner.
+///
+/// Only the champion and the winner are scored, in an ordinary directory call,
+/// so the numbers here are the ones the publication gate actually relies on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedVerification {
+    /// The winner's label.
+    pub label: String,
+    /// The champion's result on the paired pass.
+    pub baseline: ScoreResult,
+    /// The winner's result on the paired pass.
+    pub result: ScoreResult,
+    /// `result.score - baseline.score`.
+    pub delta: f64,
+    /// `delta > min_improvement`; when false the winner is withdrawn.
+    pub confirmed: bool,
+    /// Scoring mode of the paired pass — always `full`.
+    pub mode: String,
 }
 
 impl Verdict {
@@ -363,6 +405,105 @@ pub fn judge(
     stage(outcome, staging_dir)?;
 
     let results = scorer.score_directory(staging_dir, training_dir, mode)?;
+    build_verdict(scorer, outcome, &results, min_improvement, mode)
+}
+
+/// Score the cohort with the cheap shared-activation pass, then confirm any
+/// winner with an ordinary full-corpus pass before it may be published.
+///
+/// The cohort pass (`--cohort`) ranks every candidate at a fraction of the
+/// ordinary cost, but the ordinary directory call stays the final authority
+/// (Issue #154). When the cohort pass names a winner, `verify_dir` receives
+/// just the champion and that winner and is scored with [`ScorerMode::Full`];
+/// the winner survives only if it beats the champion by more than
+/// `min_improvement` there too. Otherwise `winner` is `None` — fail closed —
+/// and [`Verdict::verification`] records why. With no cohort winner there is no
+/// second scorer call.
+///
+/// `staging_dir` and `verify_dir` are created if needed. Only `*.json` files
+/// directly inside `verify_dir` are removed first (stale stems from an earlier
+/// run); nothing else is touched.
+///
+/// # Errors
+///
+/// Any [`ScorerError`], including [`ScorerError::MissingBaseline`] or
+/// [`ScorerError::MissingCandidate`] from the paired pass and
+/// [`ScorerError::BaselineDrift`] when the copied baseline is not the
+/// champion. Every one of them means no winner.
+pub fn judge_cohort(
+    scorer: &dyn DirectoryScorer,
+    outcome: &RebaseOutcome,
+    training_dir: &Path,
+    staging_dir: &Path,
+    verify_dir: &Path,
+    min_improvement: f64,
+) -> Result<Verdict, ScorerError> {
+    let io = |dir: &Path, e: std::io::Error| ScorerError::Io(format!("{}: {e}", dir.display()));
+    std::fs::create_dir_all(staging_dir).map_err(|e| io(staging_dir, e))?;
+    stage(outcome, staging_dir)?;
+
+    let mode = ScorerMode::Cohort;
+    let results = scorer.score_directory(staging_dir, training_dir, mode)?;
+    let mut verdict = build_verdict(scorer, outcome, &results, min_improvement, mode)?;
+    let Some(winner) = verdict.winner.clone() else {
+        return Ok(verdict);
+    };
+
+    std::fs::create_dir_all(verify_dir).map_err(|e| io(verify_dir, e))?;
+    for entry in std::fs::read_dir(verify_dir).map_err(|e| io(verify_dir, e))? {
+        let path = entry.map_err(|e| io(verify_dir, e))?.path();
+        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
+            std::fs::remove_file(&path).map_err(|e| io(&path, e))?;
+        }
+    }
+    for label in [BASELINE_LABEL, winner.label.as_str()] {
+        let name = format!("{label}.json");
+        let to = verify_dir.join(&name);
+        std::fs::copy(staging_dir.join(&name), &to).map_err(|e| io(&to, e))?;
+    }
+    let copied = verify_dir.join(format!("{BASELINE_LABEL}.json"));
+    let bytes = std::fs::read(&copied).map_err(|e| io(&copied, e))?;
+    let observed = crate::creature::sha256_hex(&bytes);
+    if observed != outcome.champion_checksum {
+        return Err(ScorerError::BaselineDrift {
+            expected: outcome.champion_checksum.clone(),
+            observed,
+        });
+    }
+
+    let paired = scorer.score_directory(verify_dir, training_dir, ScorerMode::Full)?;
+    let baseline = paired
+        .get(BASELINE_LABEL)
+        .ok_or(ScorerError::MissingBaseline)?
+        .clone();
+    let result = paired
+        .get(&winner.label)
+        .ok_or_else(|| ScorerError::MissingCandidate(winner.label.clone()))?
+        .clone();
+    let delta = result.score - baseline.score;
+    let confirmed = delta > min_improvement;
+    verdict.verification = Some(PairedVerification {
+        label: winner.label,
+        baseline,
+        result,
+        delta,
+        confirmed,
+        mode: ScorerMode::Full.label().to_string(),
+    });
+    if !confirmed {
+        verdict.winner = None;
+    }
+    Ok(verdict)
+}
+
+/// Turn one scorer pass into a [`Verdict`] labelled with `mode`.
+fn build_verdict(
+    scorer: &dyn DirectoryScorer,
+    outcome: &RebaseOutcome,
+    results: &BTreeMap<String, ScoreResult>,
+    min_improvement: f64,
+    mode: ScorerMode,
+) -> Result<Verdict, ScorerError> {
     let baseline = results
         .get(BASELINE_LABEL)
         .ok_or(ScorerError::MissingBaseline)?
@@ -404,6 +545,7 @@ pub fn judge(
         min_improvement,
         mode: mode.label().to_string(),
         scorer_identity: scorer.identity(),
+        verification: None,
     })
 }
 
@@ -783,5 +925,254 @@ mod tests {
         let files = std::fs::read_dir(&staging).unwrap().count();
         assert_eq!(files, outcome.cohort.len());
         assert!(staging.join("baseline.json").exists());
+    }
+
+    /// Scores `cohort` and `full` separately and records the modes it was asked for.
+    struct ModeAware {
+        cohort: ScriptedScorer,
+        full: ScriptedScorer,
+        seen: std::cell::RefCell<Vec<ScorerMode>>,
+        verify_listing: std::cell::RefCell<Vec<Vec<String>>>,
+    }
+
+    impl ModeAware {
+        fn new(cohort: ScriptedScorer, full: ScriptedScorer) -> Self {
+            Self {
+                cohort,
+                full,
+                seen: Default::default(),
+                verify_listing: Default::default(),
+            }
+        }
+    }
+
+    impl DirectoryScorer for ModeAware {
+        fn score_directory(
+            &self,
+            creature_dir: &Path,
+            training_dir: &Path,
+            mode: ScorerMode,
+        ) -> Result<BTreeMap<String, ScoreResult>, ScorerError> {
+            self.seen.borrow_mut().push(mode);
+            match mode {
+                ScorerMode::Cohort => self
+                    .cohort
+                    .score_directory(creature_dir, training_dir, mode),
+                _ => {
+                    let mut names: Vec<String> = std::fs::read_dir(creature_dir)
+                        .unwrap()
+                        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                        .filter(|n| n.ends_with(".json"))
+                        .collect();
+                    names.sort();
+                    self.verify_listing.borrow_mut().push(names);
+                    self.full.score_directory(creature_dir, training_dir, mode)
+                }
+            }
+        }
+
+        fn identity(&self) -> String {
+            "mode-aware".into()
+        }
+    }
+
+    fn cohort_verdict(
+        scorer: &dyn DirectoryScorer,
+        outcome: &RebaseOutcome,
+        tmp: &Path,
+    ) -> Result<Verdict, ScorerError> {
+        judge_cohort(
+            scorer,
+            outcome,
+            tmp,
+            &tmp.join("scoring"),
+            &tmp.join("verify"),
+            1e-9,
+        )
+    }
+
+    #[test]
+    fn a_cohort_winner_is_confirmed_by_the_paired_full_pass() {
+        let outcome = cohort_of(&[forest(1, 0.25)]);
+        let scorer = ModeAware::new(
+            ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            ScriptedScorer::flat(0.40).with("single-00", 0.55),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let verify = tmp.path().join("verify");
+        std::fs::create_dir_all(&verify).unwrap();
+        std::fs::write(verify.join("old.json"), "{}").unwrap();
+        std::fs::write(verify.join("keep.txt"), "x").unwrap();
+
+        let v = cohort_verdict(&scorer, &outcome, tmp.path()).unwrap();
+        assert_eq!(v.mode, "cohort");
+        assert_eq!(v.winner.as_ref().unwrap().label, "single-00");
+        assert!((v.winner.as_ref().unwrap().result.score - 0.90).abs() < 1e-12);
+        let ver = v.verification.as_ref().unwrap();
+        assert!(ver.confirmed);
+        assert_eq!(ver.label, "single-00");
+        assert_eq!(ver.mode, "full");
+        assert!((ver.baseline.score - 0.40).abs() < 1e-12);
+        assert!((ver.result.score - 0.55).abs() < 1e-12);
+        assert!((ver.delta - 0.15).abs() < 1e-12);
+        assert_eq!(
+            *scorer.seen.borrow(),
+            vec![ScorerMode::Cohort, ScorerMode::Full]
+        );
+        assert_eq!(
+            scorer.verify_listing.borrow()[0],
+            vec!["baseline.json".to_string(), "single-00.json".to_string()]
+        );
+        assert!(!verify.join("old.json").exists());
+        assert!(verify.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn a_winner_the_full_pass_does_not_confirm_is_withdrawn() {
+        let outcome = cohort_of(&[forest(1, 0.25)]);
+        let scorer = ModeAware::new(
+            ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            ScriptedScorer::flat(0.50),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let v = cohort_verdict(&scorer, &outcome, tmp.path()).unwrap();
+        assert!(v.winner.is_none());
+        assert!(!v.improved());
+        let ver = v.verification.unwrap();
+        assert!(!ver.confirmed);
+        assert!(ver.delta.abs() < 1e-12);
+        // The cohort numbers stay on record.
+        assert!((v.candidates[0].result.score - 0.90).abs() < 1e-12);
+    }
+
+    #[test]
+    fn no_cohort_winner_means_no_second_pass() {
+        let outcome = cohort_of(&[forest(1, 0.25)]);
+        let scorer = ModeAware::new(ScriptedScorer::flat(0.50), ScriptedScorer::flat(0.50));
+        let tmp = tempfile::tempdir().unwrap();
+        let v = cohort_verdict(&scorer, &outcome, tmp.path()).unwrap();
+        assert!(v.winner.is_none());
+        assert!(v.verification.is_none());
+        assert_eq!(*scorer.seen.borrow(), vec![ScorerMode::Cohort]);
+    }
+
+    #[test]
+    fn cohort_mode_is_not_authoritative_and_judge_refuses_it() {
+        assert!(!ScorerMode::Cohort.is_authoritative());
+        assert_eq!(ScorerMode::Cohort.label(), "cohort");
+        let outcome = cohort_of(&[forest(1, 0.25)]);
+        let tmp = tempfile::tempdir().unwrap();
+        let err = judge(
+            &ScriptedScorer::flat(0.5),
+            &outcome,
+            tmp.path(),
+            &tmp.path().join("s"),
+            0.0,
+            ScorerMode::Cohort,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScorerError::NotAuthoritative("cohort")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_external_scorer_passes_cohort_only_in_cohort_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("args.log");
+        let make_stub = |name: &str, old: bool| {
+            let path = tmp.path().join(name);
+            let reject = if old {
+                r#"for a in "$@"; do
+  if [ "$a" = "--cohort" ]; then
+    echo "error: unexpected argument '--cohort' found" >&2
+    exit 2
+  fi
+done"#
+            } else {
+                ""
+            };
+            let script = format!(
+                r#"#!/bin/sh
+echo "$*" >> '{log}'
+{reject}
+prev=''; dir=''
+for a in "$@"; do dir="$prev"; prev="$a"; done
+out=''; sep=''
+for f in "$dir"/*.json; do
+  s=$(basename "$f" .json)
+  out="$out$sep\"$s\":{{\"score\":0.5,\"error\":0.5}}"
+  sep=','
+done
+echo "{{$out}}"
+"#,
+                log = log.display()
+            );
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let creatures = tmp.path().join("creatures");
+        std::fs::create_dir_all(&creatures).unwrap();
+        std::fs::write(creatures.join("baseline.json"), "{}").unwrap();
+        std::fs::write(creatures.join("single-00.json"), "{}").unwrap();
+
+        let new = ExternalScorer::new(make_stub("new_scorer", false));
+        let r = new
+            .score_directory(&creatures, tmp.path(), ScorerMode::Cohort)
+            .unwrap();
+        assert!(r.contains_key("baseline") && r.contains_key("single-00"));
+        new.score_directory(&creatures, tmp.path(), ScorerMode::Full)
+            .unwrap();
+        let logged = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("--cohort "), "{}", lines[0]);
+        assert!(!lines[1].contains("--cohort"), "{}", lines[1]);
+
+        let old = ExternalScorer::new(make_stub("old_scorer", true));
+        match old
+            .score_directory(&creatures, tmp.path(), ScorerMode::Cohort)
+            .unwrap_err()
+        {
+            ScorerError::Failed { stderr, .. } => {
+                assert!(
+                    stderr.contains("unexpected argument '--cohort'"),
+                    "{stderr}"
+                );
+            }
+            other => panic!("expected Failed, got {other}"),
+        }
+        old.score_directory(&creatures, tmp.path(), ScorerMode::Full)
+            .unwrap();
+    }
+
+    fn result_json(score: f64) -> String {
+        format!(
+            r#"{{"score":{score},"error":0.5,"complexityPenalty":0.0,"recordCount":10,"timeTaken":1.0}}"#
+        )
+    }
+
+    #[test]
+    fn an_old_verdict_without_verification_still_parses_and_new_ones_round_trip() {
+        let r = result_json(0.5);
+        let old = format!(
+            r#"{{"championChecksum":"abc","baseline":{r},"candidates":[{{"label":"single-00","checksum":"c","appliedIds":["e1"],"result":{r},"delta":0.0}}],"winner":null,"minImprovement":1e-9,"mode":"full","scorerIdentity":"x"}}"#
+        );
+        let v: Verdict = serde_json::from_str(&old).unwrap();
+        assert!(v.verification.is_none());
+        let out = serde_json::to_string(&v).unwrap();
+        assert!(!out.contains("verification"));
+
+        let outcome = cohort_of(&[forest(1, 0.25)]);
+        let scorer = ModeAware::new(
+            ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            ScriptedScorer::flat(0.40).with("single-00", 0.55),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let v = cohort_verdict(&scorer, &outcome, tmp.path()).unwrap();
+        let back: Verdict = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert_eq!(back, v);
+        assert!(back.verification.is_some());
     }
 }
