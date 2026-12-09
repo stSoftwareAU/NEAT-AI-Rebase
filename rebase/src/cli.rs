@@ -1999,6 +1999,50 @@ mod tests {
         assert!(!detail.contains("0.900000"), "{detail}");
     }
 
+    /// The report reads the paired ordinary pass's delta, not the preliminary
+    /// cohort one, for a confirmed winner (Issue #154).
+    #[test]
+    fn the_report_carries_the_paired_delta_of_a_confirmed_cohort_winner() {
+        let h = winning_harness();
+        let scorer = ModeScorer {
+            cohort: ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            full: ScriptedScorer::flat(0.40).with("single-00", 0.55),
+        };
+        assert_eq!(run_with(&h.cli, Some(&scorer)).unwrap(), EXIT_IMPROVED);
+        let report = crate::report::read_one(&out(&h.cli).join("experiments.jsonl")).unwrap();
+        assert_eq!(report.runs_with_a_winner, 1);
+        assert_eq!(report.best_vs_champion.len(), 1);
+        assert!(
+            (report.best_vs_champion[0] - 0.15).abs() < 1e-9,
+            "{:?}",
+            report.best_vs_champion
+        );
+    }
+
+    /// A withdrawn winner is reported from the paired pass too, not as the
+    /// cohort's large preliminary gain.
+    #[test]
+    fn the_report_carries_the_paired_delta_of_a_withdrawn_cohort_winner() {
+        let mut h = winning_harness();
+        h.cli.min_improvement = 1e-3;
+        let scorer = ModeScorer {
+            cohort: ScriptedScorer::flat(0.50).with("single-00", 0.90),
+            full: ScriptedScorer::flat(0.40).with("single-00", 0.4004),
+        };
+        assert_eq!(
+            run_with(&h.cli, Some(&scorer)).unwrap(),
+            EXIT_NO_IMPROVEMENT
+        );
+        let report = crate::report::read_one(&out(&h.cli).join("experiments.jsonl")).unwrap();
+        assert_eq!(report.runs_with_a_winner, 0);
+        assert_eq!(report.best_vs_champion.len(), 1);
+        assert!(
+            (report.best_vs_champion[0] - 0.0004).abs() < 1e-9,
+            "{:?}",
+            report.best_vs_champion
+        );
+    }
+
     /// A scorer that predates `--cohort` is rescored once on the ordinary pass.
     #[test]
     fn a_scorer_that_rejects_cohort_is_rescored_on_the_ordinary_pass() {

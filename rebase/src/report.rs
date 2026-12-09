@@ -60,6 +60,9 @@ struct RawLine {
     candidates: Option<Vec<RawCandidate>>,
     /// `verdict`: the winner, when one beat the champion.
     winner: Option<serde_json::Value>,
+    /// `verdict`: the paired ordinary pass that confirmed or withdrew a cohort
+    /// winner (Issue #154). Absent in a journal written before it existed.
+    verification: Option<RawVerification>,
     /// `result`: the run's final status.
     status: Option<String>,
 }
@@ -69,6 +72,15 @@ struct RawLine {
 #[serde(rename_all = "camelCase", default)]
 struct RawCandidate {
     /// `score - baseline.score`; absent in a record that never carried it.
+    delta: Option<f64>,
+}
+
+/// The paired ordinary pass inside a `verdict` record.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RawVerification {
+    /// `winner - champion` on the paired pass; absent in a record that never
+    /// carried it.
     delta: Option<f64>,
 }
 
@@ -214,13 +226,21 @@ impl Report {
                 }
                 "verdict" => {
                     run.started = true;
+                    // After a paired verification the decision was made on the
+                    // paired ordinary pass, so that delta is the one reported,
+                    // whether the winner was confirmed or withdrawn. The
+                    // candidates then hold the preliminary cohort numbers.
+                    let paired = raw.verification.and_then(|v| v.delta);
                     run.verdict = Some(VerdictFacts {
-                        best_delta: raw
-                            .candidates
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter_map(|c| c.delta)
-                            .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)),
+                        best_delta: paired.or_else(|| {
+                            raw.candidates
+                                .unwrap_or_default()
+                                .into_iter()
+                                .filter_map(|c| c.delta)
+                                .max_by(|a, b| {
+                                    a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+                                })
+                        }),
                         won: raw.winner.is_some_and(|w| !w.is_null()),
                     });
                 }
@@ -609,6 +629,33 @@ mod tests {
         assert!((report.min_best_vs_champion().unwrap() + 0.02).abs() < 1e-12);
         assert!((report.median_best_vs_champion().unwrap() - 0.01).abs() < 1e-12);
         assert!((report.max_best_vs_champion().unwrap() - 0.04).abs() < 1e-12);
+    }
+
+    /// Issue #154: a verdict that carries a paired verification is reported by
+    /// the paired delta; one without it (every older journal) by the
+    /// candidates' own, unchanged.
+    #[test]
+    fn a_paired_verification_replaces_the_cohort_delta_and_legacy_verdicts_keep_theirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let confirmed = r#"{"record":"verdict","candidates":[{"delta":0.40}],"winner":{"delta":0.40},"verification":{"delta":0.15,"confirmed":true}}"#;
+        let withdrawn = r#"{"record":"verdict","candidates":[{"delta":0.40}],"winner":null,"verification":{"delta":0.0004,"confirmed":false}}"#;
+        let text = [
+            run_journal("improved", &[confirmed]),
+            run_journal("noImprovement", &[withdrawn]),
+            run_journal("improved", &[&verdict_line(0.04, true)]),
+        ]
+        .concat();
+        let path = write(tmp.path(), "experiments.jsonl", &text);
+
+        let report = read_one(&path).unwrap();
+        assert_eq!(report.runs_scored, 3);
+        assert_eq!(report.runs_with_a_winner, 2);
+        let mut want = [0.0004, 0.04, 0.15];
+        want.sort_by(f64::total_cmp);
+        assert_eq!(report.best_vs_champion.len(), 3);
+        for (got, want) in report.best_vs_champion.iter().zip(want) {
+            assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+        }
     }
 
     #[test]

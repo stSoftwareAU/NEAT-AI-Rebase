@@ -40,8 +40,10 @@ unchanged. Closes #154.
   measurements as a record. Everything published or reported uses the paired
   ordinary pass instead, through `Verdict::authoritative_baseline`,
   `authoritative_best` and `authoritative_winner_result`: the emitted `score`
-  and `error` tags, the `rebase` tag, the journal result line, and the hold
-  message after a rejected winner. The scorer's #683 contract promises bit
+  and `error` tags, the `rebase` tag, the journal result line, the hold
+  message after a rejected winner, and the `report` subcommand's best-candidate
+  delta (`rebase/src/report.rs` reads `verification.delta` when the verdict
+  carries one, confirmed or withdrawn, and the candidates' own delta otherwise). The scorer's #683 contract promises bit
   identity only where summation order is preserved, so the passes can differ
   and the final decision's numbers are the ones reported. The paired numbers
   are recorded in the new optional `Verdict.verification`.
@@ -153,6 +155,14 @@ exist yet. They pass at the head.
   - `a_failure_on_the_ordinary_pass_ends_the_run`
   - `cohort_scoring_off_keeps_the_single_ordinary_pass`: the cohort script
     fails if called.
+  - `the_report_carries_the_paired_delta_of_a_confirmed_cohort_winner` and
+    `the_report_carries_the_paired_delta_of_a_withdrawn_cohort_winner` run the
+    differing cohort / paired fixtures through `run_with`, read the emitted
+    journal with `report::read_one`, and assert the reported delta is the
+    paired 0.15 (accepted) and 0.0004 (rejected), not the cohort 0.40.
+  - `rebase/src/report.rs::tests::a_paired_verification_replaces_the_cohort_delta_and_legacy_verdicts_keep_theirs`
+    covers verdict records with and without `verification`, so journals
+    written before this change are reported as before.
   - `cli_parses_the_documented_invocation` was extended to check the default
     (`true`) and `--cohort-scoring false`.
 - Existing tests edited:
