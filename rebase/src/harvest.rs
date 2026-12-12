@@ -46,6 +46,13 @@ use crate::patch::{Condition, MAX_PATCH_DEPTH, Node, Patch, Provenance, Term};
 
 /// Prefix every Forest graft gives the neurons it appends.
 const FOREST_PREFIX: &str = "forest-";
+/// Separates a graft node's name from the exact-zero condition edges its graft
+/// omitted (Issue #150), so harvest can put them back. Never part of a patch id
+/// (hex) or of `if<N>`. The list after it is `_`-separated: `<position>p<feature>`
+/// or `<position>m<feature>` for a `+0.0` or `-0.0` term weight at that index of
+/// the condition's terms, and `tm` for a `-0.0` threshold (an omitted constant
+/// edge otherwise reads back as `+0.0`).
+pub(crate) const OMITTED_ZEROS_MARK: &str = "-z";
 /// Length of a patch id in hex characters.
 const ID_LEN: usize = 16;
 
@@ -366,12 +373,42 @@ fn read_branch(index: &Index<'_>, uuid: &str, members: &BTreeSet<&str>) -> Resul
             }
         }
     }
+    // Issue #150: Rebase omits redundant exact-zero condition edges and records
+    // them in the node's name, so the rebuilt condition matches the original.
+    let mut zero_threshold = 0.0_f32;
+    if let Some((_, list)) = uuid.split_once(OMITTED_ZEROS_MARK) {
+        let mut zero_terms: Vec<(usize, Term)> = Vec::new();
+        for entry in list.split('_') {
+            if entry == "tm" {
+                zero_threshold = -0.0;
+                continue;
+            }
+            let bad = || format!("`{uuid}` has an unreadable omitted-zero entry `{entry}`");
+            let split = entry.find(['p', 'm']).ok_or_else(bad)?;
+            let position: usize = entry[..split].parse().map_err(|_| bad())?;
+            let feature: usize = entry[split + 1..].parse().map_err(|_| bad())?;
+            let weight = if entry[split..].starts_with('m') {
+                -0.0_f32
+            } else {
+                0.0_f32
+            };
+            zero_terms.push((position, Term { feature, weight }));
+        }
+        zero_terms.sort_by_key(|(position, _)| *position);
+        for (position, term) in zero_terms {
+            if position > terms.len() {
+                return Err(format!(
+                    "`{uuid}` omits a zero term at position {position} of {} terms",
+                    terms.len()
+                ));
+            }
+            terms.insert(position, term);
+        }
+    }
     if terms.is_empty() {
         return Err(format!("`{uuid}` has no condition terms"));
     }
-    // Issue #150: Rebase omits an exact-zero condition-constant edge (weight -0.0),
-    // so its absence means a threshold of 0.0.
-    let threshold = threshold.unwrap_or(0.0);
+    let threshold = threshold.unwrap_or(zero_threshold);
     Ok(Branch {
         terms,
         threshold,
@@ -499,6 +536,112 @@ mod tests {
         assert_eq!(harvest.patches.len(), 1);
         assert_eq!(harvest.patches[0].id(), patch.id());
         assert_eq!(harvest.patches[0].root, patch.root);
+    }
+
+    fn split(terms: &[(usize, f32)], threshold: f32) -> Patch {
+        let root = Node::Split {
+            condition: Condition {
+                terms: terms
+                    .iter()
+                    .map(|&(feature, weight)| Term { feature, weight })
+                    .collect(),
+                threshold,
+            },
+            left: Box::new(Node::leaf(-0.1)),
+            right: Box::new(Node::leaf(0.4)),
+        };
+        Patch::new(0, root, Provenance::default())
+    }
+
+    /// Graft, harvest, and require the same patch back: no skip, same id, and the
+    /// same serialised root, which is what tells the two zero signs apart.
+    fn assert_round_trip(patch: &Patch) {
+        let grafted = graft(&linear_hidden_creature(2.0), patch);
+        let harvest = harvest_all(&grafted);
+        assert!(harvest.skipped.is_empty(), "{:?}", harvest.skipped);
+        assert_eq!(harvest.patches.len(), 1);
+        let recovered = &harvest.patches[0];
+        assert_eq!(recovered.id(), patch.id());
+        assert_eq!(
+            serde_json::to_string(&recovered.root).unwrap(),
+            serde_json::to_string(&patch.root).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_zero_term_beside_a_live_term_round_trips() {
+        assert_round_trip(&split(&[(0, 0.5), (1, 0.0)], 0.3));
+        assert_round_trip(&split(&[(1, 0.0), (0, 0.5)], 0.3));
+        assert_round_trip(&split(&[(0, -0.0), (1, 0.5)], 0.3));
+    }
+
+    #[test]
+    fn an_all_zero_condition_round_trips() {
+        assert_round_trip(&split(&[(0, 0.0)], 0.0));
+        assert_round_trip(&split(&[(0, 0.0), (1, -0.0)], 0.0));
+        assert_round_trip(&split(&[(0, -0.0)], -0.0));
+        assert_round_trip(&split(&[(0, 0.0), (1, 0.0)], 0.25));
+    }
+
+    #[test]
+    fn a_negative_zero_threshold_round_trips() {
+        assert_round_trip(&stump(1, -0.0, 0.0, 0.25));
+        assert_round_trip(&split(&[(0, 0.5), (1, 0.0)], -0.0));
+    }
+
+    #[test]
+    fn a_nested_tree_with_zero_edges_in_every_split_round_trips() {
+        let root = Node::Split {
+            condition: Condition {
+                terms: vec![
+                    Term {
+                        feature: 0,
+                        weight: 0.5,
+                    },
+                    Term {
+                        feature: 1,
+                        weight: -0.0,
+                    },
+                ],
+                threshold: 0.0,
+            },
+            left: Box::new(Node::stump(1, -0.0, -0.1, 0.1)),
+            right: Box::new(Node::stump(1, 0.0, 0.2, 0.3)),
+        };
+        assert_round_trip(&Patch::new(0, root, Provenance::default()));
+    }
+
+    #[test]
+    fn a_forged_omitted_zero_mark_is_discarded() {
+        let base = linear_hidden_creature(2.0);
+        let patch = split(&[(0, 0.5), (1, 0.0)], 0.3);
+        let mut grafted = graft(&base, &patch);
+        let tampered = format!(
+            "{}p7",
+            grafted
+                .neurons
+                .iter()
+                .find(|n| n.uuid.contains("-z"))
+                .map(|n| n.uuid.clone())
+                .expect("the omitted zero term is recorded in the name")
+        );
+        let original = tampered.trim_end_matches("p7").to_string();
+        for n in &mut grafted.neurons {
+            if n.uuid == original {
+                n.uuid = tampered.clone();
+            }
+        }
+        for s in &mut grafted.synapses {
+            if s.to_uuid == original {
+                s.to_uuid = tampered.clone();
+            }
+            if s.from_uuid == original {
+                s.from_uuid = tampered.clone();
+            }
+        }
+        let harvest = harvest_all(&grafted);
+        assert!(harvest.patches.is_empty(), "{:?}", harvest.patches);
+        assert_eq!(harvest.skipped.len(), 1);
     }
 
     #[test]

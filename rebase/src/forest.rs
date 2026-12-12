@@ -26,7 +26,10 @@
 //!             `redundant_zero_role_edges` reports as redundant are not emitted,
 //!             so a threshold of 0.0 gets no condition-constant edge and a 0.0
 //!             term beside another term is dropped; if no split keeps a
-//!             condition-constant edge, a new condition constant is not added
+//!             condition-constant edge, a new condition constant is not added.
+//!             A split that omitted any such edge is named `ifN-z<list>`, which
+//!             records the omitted terms and a `-0.0` threshold so harvest
+//!             rebuilds the patch under its own id
 //! ```
 //!
 //! The node construction itself is NEAT-AI-core's canonical
@@ -492,7 +495,14 @@ struct Emitter<'a> {
 
 impl Emitter<'_> {
     fn fresh(&mut self, tag: &str) -> Result<String, Incompatibility> {
-        let uuid = format!("{}-{tag}{}", self.prefix, self.counter);
+        self.fresh_marked(tag, "")
+    }
+
+    /// As [`Self::fresh`], with `suffix` appended after the counter. A split
+    /// whose redundant zero edges were omitted carries them there (see
+    /// [`crate::harvest::OMITTED_ZEROS_MARK`]).
+    fn fresh_marked(&mut self, tag: &str, suffix: &str) -> Result<String, Incompatibility> {
+        let uuid = format!("{}-{tag}{}{suffix}", self.prefix, self.counter);
         self.counter += 1;
         if self.existing.contains(uuid.as_str()) {
             return Err(refuse(format!("uuid `{uuid}` is already taken")));
@@ -534,8 +544,6 @@ impl Emitter<'_> {
             } => {
                 let (left_src, left_w) = self.branch_source(left, false)?;
                 let (right_src, right_w) = self.branch_source(right, true)?;
-                let uuid = self.fresh("if")?;
-                let mut spec = IfNodeSpec::new(uuid.clone(), 0.0);
                 let mut seen = HashSet::new();
                 let mut role: Vec<(String, f64, ZeroEdgeSource)> = Vec::new();
                 for t in &condition.terms {
@@ -569,6 +577,38 @@ impl Emitter<'_> {
                 let kinds: Vec<(ZeroEdgeSource, f64)> =
                     role.iter().map(|(_, w, k)| (*k, *w)).collect();
                 let dropped = redundant_zero_role_edges(&kinds);
+                // The omitted edges are the only part of the patch's identity
+                // the graph no longer carries, so the node's name records them:
+                // which terms (position, feature, sign of the zero) and a
+                // negative-zero threshold. Harvest restores them and the id
+                // check still decides whether the rebuild is the same patch.
+                let mut omitted: Vec<String> = Vec::new();
+                for (i, (source, weight, kind)) in role.iter().enumerate() {
+                    if !dropped.contains(&i) {
+                        continue;
+                    }
+                    let negative = weight.is_sign_negative();
+                    if *kind == ZeroEdgeSource::Constant {
+                        // The edge weight is `-threshold`: a negative zero
+                        // threshold is a positive zero weight.
+                        if !negative {
+                            omitted.push("tm".to_string());
+                        }
+                    } else if let Some(feature) = source.strip_prefix("input-") {
+                        omitted.push(format!("{i}{}{feature}", if negative { 'm' } else { 'p' }));
+                    }
+                }
+                let suffix = if omitted.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "{}{}",
+                        crate::harvest::OMITTED_ZEROS_MARK,
+                        omitted.join("_")
+                    )
+                };
+                let uuid = self.fresh_marked("if", &suffix)?;
+                let mut spec = IfNodeSpec::new(uuid.clone(), 0.0);
                 for (i, (source, weight, kind)) in role.into_iter().enumerate() {
                     if dropped.contains(&i) {
                         continue;
