@@ -335,7 +335,7 @@ fn build_prefixes(
 mod tests {
     use super::*;
     use crate::enhancement::{OckhamRemoval, Payload, ProducerContext, RemovalStrategy};
-    use crate::fixtures::{evolved_descendant, linear_hidden_creature};
+    use crate::fixtures::{creature, evolved_descendant, linear_hidden_creature, neuron, synapse};
     use crate::patch::{Node, Patch, Provenance};
     use neat_core::creature_to_json;
 
@@ -437,6 +437,45 @@ mod tests {
             3
         );
         assert!(out.combination_failures.is_empty());
+    }
+
+    /// Issue #150: each completed Ockham edit runs core's zero prune once,
+    /// so the work grows with the number of edits applied (one per single,
+    /// one per prefix step), not with edges or corpus rows.
+    #[test]
+    fn zero_pruning_runs_once_per_applied_removal() {
+        let champion = creature(
+            2,
+            1,
+            vec![
+                neuron("hidden", "h_a", 0.0, Some("IDENTITY")),
+                neuron("hidden", "h_b", 0.0, Some("IDENTITY")),
+                neuron("hidden", "h_c", 0.0, Some("IDENTITY")),
+                neuron("output", "output-0", 0.0, Some("IDENTITY")),
+            ],
+            vec![
+                synapse("input-0", "h_a", 1.0),
+                synapse("input-0", "h_b", 1.0),
+                synapse("input-0", "h_c", 1.0),
+                synapse("h_a", "output-0", 1.0),
+                synapse("h_b", "output-0", 1.0),
+                synapse("h_c", "output-0", 1.0),
+            ],
+        );
+        let removals: Vec<Enhancement> = ["h_a", "h_b"]
+            .into_iter()
+            .map(removal_enhancement)
+            .collect();
+        let before = crate::ockham::zero_prune_runs();
+        let out = run(&champion, &removals);
+        assert!(out.combination_failures.is_empty(), "{:?}", out.reports);
+        assert!(
+            out.cohort.iter().any(|c| c.label == "bundle"),
+            "{:?}",
+            out.reports
+        );
+        // Two singles plus two prefix steps: four completed edits.
+        assert_eq!(crate::ockham::zero_prune_runs() - before, 4);
     }
 
     #[test]

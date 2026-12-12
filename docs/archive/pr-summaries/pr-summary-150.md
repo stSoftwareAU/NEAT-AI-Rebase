@@ -1,6 +1,6 @@
 ## Summary
 
-Rebase structural edits no longer emit redundant exact-zero synapses. NEAT-AI-core moves to v0.37.4, which carries the released #908 "no zero manufacture" cleanup contract. Every Ockham removal now runs core's role-aware exact zero-weight pruning (`prune_zero_weight_synapses`, core #893) once, before core's `PostPrune` cleanup (core #894). The forest graft asks core's producer decision (`redundant_zero_role_edges`) which exact-zero condition edges are redundant, and never builds them. A Rebase-side performance test is still missing (see Acceptance Criteria). Part of #150.
+Rebase structural edits no longer emit redundant exact-zero synapses. NEAT-AI-core moves to v0.37.4, which carries the released #908 "no zero manufacture" cleanup contract. Every Ockham removal now runs core's role-aware exact zero-weight pruning (`prune_zero_weight_synapses`, core #893) once, before core's `PostPrune` cleanup (core #894). The forest graft asks core's producer decision (`redundant_zero_role_edges`) which exact-zero condition edges are redundant, and never builds them. Deterministic work-count tests show the prune runs once per completed edit, whatever the edge count. Issue: #150.
 
 ## Spec
 
@@ -39,7 +39,9 @@ flowchart LR
 
 ## Acceptance Criteria
 
-- **missing** — "Test ... performance" — reason: no Rebase-side deterministic work-count or benchmark test was added. Rebase calls core's linear `prune_zero_weight_synapses` once per completed edit, with no corpus scan and no per-edge call, and the linear-cost contract is core #908's. A Rebase test that counts that work is still to do.
+<!-- vibe-spec-review inputs="diff+issue-body" -->
+
+- **met** — "Test ... performance" (compaction runs once per completed structural edit, not once per edge or as a full corpus scan) — evidence: `rebase/src/ockham.rs::zero_pruning_runs_once_per_edit_whatever_the_edge_count`, `rebase/src/engine.rs::zero_pruning_runs_once_per_applied_removal`, `rebase/src/ockham.rs::a_refused_or_already_present_removal_does_no_pruning_work` — reviewer: met
 
 ## Standards Review
 
@@ -57,14 +59,20 @@ flowchart LR
   - Failed before the change: `a_zero_threshold_emits_no_zero_condition_edge_and_no_dead_constant`, `a_zero_threshold_leaves_champion_owned_constants_untouched`, `a_zero_term_weight_beside_a_live_term_is_not_emitted` and `an_all_zero_condition_keeps_one_condition_edge`.
   - Green before and after: `a_zero_leaf_keeps_its_required_branch_edge` (a required IF role is kept).
 - `rebase/src/harvest.rs` (new unit tests): `a_zero_threshold_stump_grafted_without_its_constant_edge_round_trips` failed before the harvest change ("no condition constant") and passes now. `a_branch_with_no_condition_terms_is_refused` pins an existing refusal.
+- Performance (deterministic work count, no wall-clock timing): a test-only thread-local counter in `cleanup_cascade` (`ockham::zero_prune_runs`) counts runs of core's zero prune.
+  - `zero_pruning_runs_once_per_edit_whatever_the_edge_count`: one IDENTITY collapse that cancels k = 1, 16 and 256 bypass edges (2k+3 synapses) runs the prune exactly once and leaves no zero edge.
+  - `engine::zero_pruning_runs_once_per_applied_removal`: two mean-ablation removals through the engine run it exactly 4 times (2 singles + 2 prefix steps, one per completed edit).
+  - `a_refused_or_already_present_removal_does_no_pruning_work`: a refusal before the edit, or an already-present removal, runs it zero times.
+  - Red check: I mutated `cleanup_cascade` to run the prune once per synapse, and both counting tests failed. I then restored the original. The Spec reviewer ran the same mutation on its own and saw it fail (3 instead of 1 at k=1; 14 instead of 4).
 - Edited existing test `rebase/tests/compaction_compat.rs`: only the fixture changed. `h_keep` is now `TANH`, because core v0.37.4's Safe compaction folds an IDENTITY relay itself, so the precondition `carries(&compacted, "h_keep")` failed after the bump. Every assertion is kept: replay onto a compacted champion, idempotence, byte-identical replay, and `PostPrune` `NoOp` on the replay. All four tests pass.
-- `cargo test -p neat-ai-rebase`: 390 passed, 0 failed. `cargo clippy --all-targets -- -D warnings`: clean.
-- `./quality.sh < /dev/null` was run on the final head and passed ("All quality checks passed!").
+- `cargo test -p neat-ai-rebase`: 393 passed, 0 failed. `cargo clippy --all-targets -- -D warnings`: clean.
+- `./quality.sh < /dev/null` passed before the performance tests were added. The worker re-runs the quality gate on the new head.
 
 **Not done or not checked:**
-- No Rebase-side performance test (see Acceptance Criteria).
+- The performance tests count prune calls, not the work inside each call. Each call walks the whole edited creature, which is linear in core (#908) and is what "once per completed edit" allows.
+- The Standards Review above was done before the performance tests were added, and was not re-run on them.
 - The pre-fix red runs were observed by the executor sub-agents, not re-run separately by me.
-- The Spec reviewer was not dispatched, because the issue has no acceptance-criteria heading.
+- The Spec reviewer was dispatched for the performance criterion only (verdict above). It was not run over the other test items in the issue sentence, which are listed in this Test Plan.
 - The first Standards reviewer dispatch failed with an API rate limit (HTTP 429); the retry above completed.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

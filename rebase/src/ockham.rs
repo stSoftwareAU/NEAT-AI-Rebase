@@ -357,6 +357,20 @@ fn collapse_identity(
     Ok((working, removed))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Issue #150 work count: how many times this thread ran core's exact
+    /// zero-weight pruning. Tests use it to prove the pruning runs once per
+    /// completed edit, never once per edge.
+    static ZERO_PRUNE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has run core's exact zero-weight pruning.
+#[cfg(test)]
+pub(crate) fn zero_prune_runs() -> usize {
+    ZERO_PRUNE_RUNS.with(std::cell::Cell::get)
+}
+
 /// Finalise a completed structural edit: core's exact zero-weight pruning
 /// (Issue #150), then core's [`CompactMode::PostPrune`] cleanup (Issue #144).
 ///
@@ -390,6 +404,8 @@ fn collapse_identity(
 /// in order, without duplicates. If core refuses the candidate, the replay
 /// fails closed with [`Refusal::Cleanup`].
 fn cleanup_cascade(working: &mut CreatureExport, removed: &mut Vec<String>) -> Result<(), Refusal> {
+    #[cfg(test)]
+    ZERO_PRUNE_RUNS.with(|runs| runs.set(runs.get() + 1));
     let pruned = neat_core::prune_zero_weight_synapses(working);
     if pruned.repaired_non_finite > 0 {
         return Err(Refusal::Invalid(format!(
@@ -1371,5 +1387,63 @@ mod tests {
         );
         let pruned = neat_core::prune_zero_weight_synapses(&first);
         assert_eq!(pruned.removed_zero_synapses, 0);
+    }
+
+    // ---- Issue #150: pruning work is once per completed edit ----
+
+    /// `k` inputs, each feeding `y` (0.5) and the output directly (-1.0), with
+    /// `y -> output-0` (2.0). Collapsing `y` cancels all `k` bypasses at once.
+    fn wide_cancelling_parent(k: usize) -> CreatureExport {
+        let mut edges = vec![synapse("y", "output-0", 2.0)];
+        for i in 0..k {
+            let input = format!("input-{i}");
+            edges.push(synapse(&input, "y", 0.5));
+            edges.push(synapse(&input, "output-0", -1.0));
+        }
+        edges.push(synapse("input-0", "h_keep", 1.0));
+        edges.push(synapse("h_keep", "output-0", 1.0));
+        creature(
+            k,
+            1,
+            vec![
+                neuron("hidden", "y", 0.0, Some("IDENTITY")),
+                neuron("hidden", "h_keep", 0.0, Some("IDENTITY")),
+                neuron("output", "output-0", 0.0, Some("IDENTITY")),
+            ],
+            edges,
+        )
+    }
+
+    #[test]
+    fn zero_pruning_runs_once_per_edit_whatever_the_edge_count() {
+        for k in [1_usize, 16, 256] {
+            let parent = wide_cancelling_parent(k);
+            assert_eq!(parent.synapses.len(), 2 * k + 3);
+            let before = zero_prune_runs();
+            let out = applied(&collapse_y(), &parent);
+            assert_eq!(
+                zero_prune_runs() - before,
+                1,
+                "k={k}: one completed edit must run the zero prune exactly once"
+            );
+            no_zero_edges(&out);
+            assert_eq!(out.synapses.len(), 2, "k={k}: every bypass cancelled");
+        }
+    }
+
+    #[test]
+    fn a_refused_or_already_present_removal_does_no_pruning_work() {
+        let before = zero_prune_runs();
+        // Refused before any edit: `h_up` is not IDENTITY-collapsible here.
+        let mut parent = chain_plus_keep();
+        parent.neurons[0].squash = Some("TANH".into());
+        let _ = refusal(&removal("h_up", RemovalStrategy::IdentityCollapse), &parent);
+        // Already present: the neuron is absent.
+        let absent = removal("no-such-neuron", RemovalStrategy::IdentityCollapse);
+        assert!(matches!(
+            apply(&absent, &parent).unwrap(),
+            Application::AlreadyPresent
+        ));
+        assert_eq!(zero_prune_runs(), before);
     }
 }
