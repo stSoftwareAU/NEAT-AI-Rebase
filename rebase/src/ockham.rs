@@ -24,6 +24,8 @@
 //! contribution with its measured mean post-activation — `bias_j += mean_i ·
 //! w_ij` for each outgoing synapse — and then runs core's post-prune cleanup
 //! (Issue #144: `compact_creature`, `PostPrune`) over whatever that left dead.
+//! Before that cleanup, core's exact zero-weight pruning (Issue #150) removes
+//! any zero-weight synapse the edit produced.
 //! Dead structure is removed and an orphaned hidden neuron is folded into
 //! constant support rather than downstream biases; if core refuses, the replay
 //! fails closed. Deliberately approximate; the mean is the producer's
@@ -32,7 +34,7 @@
 //! [`RemovalStrategy::IdentityCollapse`] is exact: a hidden IDENTITY neuron `y`
 //! between `x` and `z` folds as `bias_z += bias_y · b` and `x → z` with weight
 //! `a · b`, merging into a parallel synapse where one exists. It runs the same
-//! core post-prune cleanup afterwards.
+//! exact zero-weight pruning and core post-prune cleanup afterwards.
 //!
 //! The strategy is part of the enhancement because the two produce different
 //! creatures. Rebase reproduces the one that was accepted, or refuses; it never
@@ -50,9 +52,13 @@
 //! Preconditions that are about *safety* rather than taste are all kept: typed
 //! synapses, aggregate neighbours, unknown squashes and self-loops fail closed,
 //! both at the removed neuron and at every hidden neuron the removal leaves
-//! without an inward synapse. Rebase checks the latter before calling core's
-//! cleanup, and calls core only when there is something to clean. When core
-//! does run, it also canonicalises constant support over the whole champion
+//! without an inward synapse. Every edit first goes through core's exact
+//! zero-weight pruning (Issue #150), which runs over the whole edited creature,
+//! so a redundant exact-zero synapse the champion already carried is removed
+//! too (core's rule decides which zeros are redundant). A non-finite weight
+//! fails closed. Rebase checks the orphan cases before calling core's cleanup,
+//! and calls that cleanup only when there is something to clean. When it does
+//! run, core also canonicalises constant support over the whole champion
 //! (bias 1, at most three constants); see `docs/enhancement-format.md`.
 
 use std::collections::{HashMap, HashSet};
@@ -351,15 +357,29 @@ fn collapse_identity(
     Ok((working, removed))
 }
 
-/// Clean up what the transform left behind by delegating to core's
-/// [`CompactMode::PostPrune`] cleanup (Issue #144).
+/// Finalise a completed structural edit: core's exact zero-weight pruning
+/// (Issue #150), then core's [`CompactMode::PostPrune`] cleanup (Issue #144).
 ///
-/// Rebase first walks the cleanup the removal implies on a scratch copy
+/// The edit can leave exact zero-weight synapses behind (a bypass that cancels
+/// against a parallel edge, an underflowed product, a signed zero). Rebase runs
+/// `neat_core::prune_zero_weight_synapses` first, so core alone decides which
+/// zeros are redundant and which a role still needs; no epsilon or rounding is
+/// applied here, and a tiny non-zero weight is kept for the scorer to judge. A
+/// non-finite weight fails closed with [`Refusal::Invalid`]; it is never
+/// silently dropped. A neuron the pruning strands is then handled by the
+/// cleanup below, and reported in `removed`.
+///
+/// Rebase then walks the cleanup the removal implies on a scratch copy
 /// ([`require_cleanup_replayable`]) and keeps the old cascade's refusals: an
 /// orphaned hidden neuron that is aggregate, has a typed outward synapse, or
 /// feeds an aggregate neuron fails closed before core is called. When the
-/// removal left nothing dead or orphaned, core is not called at all, so the
-/// rest of the champion (its constants included) is returned untouched.
+/// removal left nothing dead or orphaned, `compact_creature` is not called, so
+/// the rest of the champion (its constants included) is returned untouched,
+/// apart from redundant exact-zero synapses.
+///
+/// Core's zero-weight pruning runs first, over the whole edited creature, so a
+/// redundant exact-zero synapse the champion already carried is removed too
+/// (core's rule decides which zeros are redundant).
 ///
 /// Otherwise core removes the dead structure and folds each orphaned hidden
 /// neuron into constant support with rescaled outward weights. Core's cleanup
@@ -370,6 +390,16 @@ fn collapse_identity(
 /// in order, without duplicates. If core refuses the candidate, the replay
 /// fails closed with [`Refusal::Cleanup`].
 fn cleanup_cascade(working: &mut CreatureExport, removed: &mut Vec<String>) -> Result<(), Refusal> {
+    let pruned = neat_core::prune_zero_weight_synapses(working);
+    if pruned.repaired_non_finite > 0 {
+        return Err(Refusal::Invalid(format!(
+            "the edit produced {} non-finite synapse weight(s)",
+            pruned.repaired_non_finite
+        )));
+    }
+    if pruned.removed_zero_synapses > 0 {
+        *working = pruned.creature;
+    }
     if !require_cleanup_replayable(working)? {
         return Ok(());
     }
@@ -1170,5 +1200,176 @@ mod tests {
             &parent,
         );
         assert!(m.contains("aggregate") && m.contains("output-0"), "{m}");
+    }
+
+    // ---- Issue #150: no exact zero-weight synapses from structural edits ----
+
+    fn collapse_y() -> OckhamRemoval {
+        removal("y", RemovalStrategy::IdentityCollapse)
+    }
+
+    /// `input-0 -> h_keep -> output-0` (weight 1) keeps the output fed whatever
+    /// happens to the edges under test.
+    fn with_keep(mut neurons: Vec<NeuronExport>, mut edges: Vec<SynapseExport>) -> CreatureExport {
+        neurons.push(neuron("hidden", "h_keep", 0.0, Some("IDENTITY")));
+        neurons.push(neuron("output", "output-0", 0.0, Some("IDENTITY")));
+        edges.push(synapse("input-0", "h_keep", 1.0));
+        edges.push(synapse("h_keep", "output-0", 1.0));
+        creature(1, 1, neurons, edges)
+    }
+
+    fn no_zero_edges(c: &CreatureExport) {
+        for s in &c.synapses {
+            assert!(
+                s.weight != 0.0,
+                "zero weight {} -> {}",
+                s.from_uuid,
+                s.to_uuid
+            );
+        }
+    }
+
+    fn cancelling_parent() -> CreatureExport {
+        with_keep(
+            vec![neuron("hidden", "y", 0.0, Some("IDENTITY"))],
+            vec![
+                synapse("input-0", "y", 0.5),
+                synapse("y", "output-0", 2.0),
+                synapse("input-0", "output-0", -1.0),
+            ],
+        )
+    }
+
+    #[test]
+    fn exact_cancellation_leaves_no_zero_edge() {
+        let parent = cancelling_parent();
+        let out = applied(&collapse_y(), &parent);
+        no_zero_edges(&out);
+        assert!(
+            !out.synapses
+                .iter()
+                .any(|s| s.from_uuid == "input-0" && s.to_uuid == "output-0")
+        );
+        assert_eq!(out.synapses.len(), 2);
+        assert_matches_at(&out, |x| x);
+    }
+
+    #[test]
+    fn negative_zero_incoming_edge_emits_no_bypass() {
+        let parent = with_keep(
+            vec![neuron("hidden", "y", 0.0, Some("IDENTITY"))],
+            vec![synapse("input-0", "y", -0.0), synapse("y", "output-0", 2.0)],
+        );
+        let out = applied(&collapse_y(), &parent);
+        no_zero_edges(&out);
+        assert!(
+            !out.synapses
+                .iter()
+                .any(|s| s.from_uuid == "input-0" && s.to_uuid == "output-0")
+        );
+        assert_matches_at(&out, |x| x);
+    }
+
+    #[test]
+    fn underflowing_product_emits_no_zero_edge() {
+        let parent = with_keep(
+            vec![neuron("hidden", "y", 0.0, Some("IDENTITY"))],
+            vec![
+                synapse("input-0", "y", 1e-200),
+                synapse("y", "output-0", 1e-200),
+            ],
+        );
+        let out = applied(&collapse_y(), &parent);
+        no_zero_edges(&out);
+        assert!(
+            !out.synapses
+                .iter()
+                .any(|s| s.from_uuid == "input-0" && s.to_uuid == "output-0")
+        );
+    }
+
+    #[test]
+    fn small_non_zero_residue_is_kept() {
+        let parent = with_keep(
+            vec![neuron("hidden", "y", 0.0, Some("IDENTITY"))],
+            vec![
+                synapse("input-0", "y", 1e-30),
+                synapse("y", "output-0", 1e-10),
+            ],
+        );
+        let out = applied(&collapse_y(), &parent);
+        let w = weight_of(&out, "input-0", "output-0");
+        assert!(w != 0.0 && (w - 1e-40).abs() < 1e-52, "{w:e}");
+    }
+
+    #[test]
+    fn cancelled_feeder_cascades_through_core_cleanup() {
+        let parent = with_keep(
+            vec![
+                neuron("hidden", "y", 0.0, Some("IDENTITY")),
+                neuron("hidden", "f", 0.0, Some("IDENTITY")),
+            ],
+            vec![
+                synapse("input-0", "f", 1.0),
+                synapse("f", "y", 0.5),
+                synapse("y", "output-0", 2.0),
+                synapse("f", "output-0", -1.0),
+            ],
+        );
+        let (out, removed) = applied_with_removed(&collapse_y(), &parent);
+        no_zero_edges(&out);
+        assert!(!out.neurons.iter().any(|n| n.uuid == "f"));
+        assert!(removed.contains(&"y".to_string()));
+        assert!(removed.contains(&"f".to_string()), "{removed:?}");
+        assert_matches_at(&out, |x| x);
+    }
+
+    #[test]
+    fn a_required_zero_is_preserved() {
+        // The output's only inbound edge cancels; core keeps one zero inbound.
+        let parent = creature(
+            1,
+            1,
+            vec![
+                neuron("hidden", "y", 0.0, Some("IDENTITY")),
+                neuron("output", "output-0", 0.0, Some("IDENTITY")),
+            ],
+            vec![
+                synapse("input-0", "y", 0.5),
+                synapse("y", "output-0", 2.0),
+                synapse("input-0", "output-0", -1.0),
+            ],
+        );
+        let out = applied(&collapse_y(), &parent);
+        assert_eq!(out.synapses.len(), 1);
+        assert_eq!(weight_of(&out, "input-0", "output-0"), 0.0);
+        assert_matches_at(&out, |_| 0.0);
+    }
+
+    #[test]
+    fn overflowing_product_fails_closed() {
+        let parent = with_keep(
+            vec![neuron("hidden", "y", 0.0, Some("IDENTITY"))],
+            vec![
+                synapse("input-0", "y", 1e200),
+                synapse("y", "output-0", 1e200),
+            ],
+        );
+        let saved = parent.clone();
+        assert!(apply(&collapse_y(), &parent).is_err());
+        assert_eq!(parent, saved);
+    }
+
+    #[test]
+    fn repeated_application_is_byte_identical_and_already_pruned() {
+        let parent = cancelling_parent();
+        let first = applied(&collapse_y(), &parent);
+        let second = applied(&collapse_y(), &parent);
+        assert_eq!(
+            creature_to_json(&first).unwrap(),
+            creature_to_json(&second).unwrap()
+        );
+        let pruned = neat_core::prune_zero_weight_synapses(&first);
+        assert_eq!(pruned.removed_zero_synapses, 0);
     }
 }
