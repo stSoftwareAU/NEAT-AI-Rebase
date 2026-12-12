@@ -21,6 +21,12 @@
 //!                 negative:   left  child ifN (weight 1) | negative constant
 //!                             (weight = left leaf)
 //! root ifN ──(weight 1/gain)──▶ anchor
+//!
+//! exceptions (Issue #150): exact-zero condition edges that core's
+//!             `redundant_zero_role_edges` reports as redundant are not emitted,
+//!             so a threshold of 0.0 gets no condition-constant edge and a 0.0
+//!             term beside another term is dropped; if no split keeps a
+//!             condition-constant edge, a new condition constant is not added
 //! ```
 //!
 //! The node construction itself is NEAT-AI-core's canonical
