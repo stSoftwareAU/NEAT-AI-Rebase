@@ -369,7 +369,9 @@ fn read_branch(index: &Index<'_>, uuid: &str, members: &BTreeSet<&str>) -> Resul
     if terms.is_empty() {
         return Err(format!("`{uuid}` has no condition terms"));
     }
-    let threshold = threshold.ok_or_else(|| format!("`{uuid}` has no condition constant"))?;
+    // Issue #150: Rebase omits an exact-zero condition-constant edge (weight -0.0),
+    // so its absence means a threshold of 0.0.
+    let threshold = threshold.unwrap_or(0.0);
     Ok(Branch {
         terms,
         threshold,
@@ -484,6 +486,38 @@ mod tests {
         assert_eq!(recovered.id(), patch.id());
         assert_eq!(recovered.output, patch.output);
         assert_eq!(recovered.root, patch.root);
+    }
+
+    #[test]
+    fn a_zero_threshold_stump_grafted_without_its_constant_edge_round_trips() {
+        let base = linear_hidden_creature(2.0);
+        let patch = stump(1, 0.0, 0.0, 0.25);
+        let grafted = graft(&base, &patch);
+
+        let harvest = harvest_all(&grafted);
+        assert!(harvest.skipped.is_empty(), "{:?}", harvest.skipped);
+        assert_eq!(harvest.patches.len(), 1);
+        assert_eq!(harvest.patches[0].id(), patch.id());
+        assert_eq!(harvest.patches[0].root, patch.root);
+    }
+
+    #[test]
+    fn a_branch_with_no_condition_terms_is_refused() {
+        let base = linear_hidden_creature(2.0);
+        let patch = stump(1, 0.5, 0.0, 0.25);
+        let mut grafted = graft(&base, &patch);
+        grafted.synapses.retain(|s| {
+            !(s.synapse_type.as_deref() == Some("condition") && s.from_uuid.starts_with("input-"))
+        });
+
+        let harvest = harvest_all(&grafted);
+        assert!(harvest.patches.is_empty());
+        assert_eq!(harvest.skipped.len(), 1);
+        assert!(
+            harvest.skipped[0].reason.contains("no condition terms"),
+            "{:?}",
+            harvest.skipped
+        );
     }
 
     #[test]
