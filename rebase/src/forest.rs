@@ -21,6 +21,15 @@
 //!                 negative:   left  child ifN (weight 1) | negative constant
 //!                             (weight = left leaf)
 //! root ifN ──(weight 1/gain)──▶ anchor
+//!
+//! exceptions (Issue #150): exact-zero condition edges that core's
+//!             `redundant_zero_role_edges` reports as redundant are not emitted,
+//!             so a threshold of 0.0 gets no condition-constant edge and a 0.0
+//!             term beside another term is dropped; if no split keeps a
+//!             condition-constant edge, a new condition constant is not added.
+//!             A split that omitted any such edge is named `ifN-z<list>`, which
+//!             records the omitted terms and a `-0.0` threshold so harvest
+//!             rebuilds the patch under its own id
 //! ```
 //!
 //! The node construction itself is NEAT-AI-core's canonical
@@ -55,8 +64,8 @@
 use std::collections::{HashMap, HashSet};
 
 use neat_core::{
-    CreatureExport, IfNodeSpec, NeuronExport, RelaySpec, SquashType, SynapseType, graft_if_nodes,
-    graft_relay_node, parse_squash_name,
+    CreatureExport, IfNodeSpec, NeuronExport, RelaySpec, SquashType, SynapseType, ZeroEdgeSource,
+    graft_if_nodes, graft_relay_node, parse_squash_name, redundant_zero_role_edges,
 };
 
 use crate::adapter::Application;
@@ -195,7 +204,7 @@ fn graft(
 
     let existing: HashSet<&str> = target.neurons.iter().map(|x| x.uuid.as_str()).collect();
     let prefix = patch.uuid_prefix();
-    let (ones, new_constants) = allocate_ones(target, &existing, &prefix, options.constants)?;
+    let (ones, mut new_constants) = allocate_ones(target, &existing, &prefix, options.constants)?;
     let mut emitter = Emitter {
         prefix,
         ones: RoleOnes {
@@ -207,6 +216,7 @@ fn graft(
         counter: 0,
         input: target.input,
         existing: &existing,
+        condition_one_used: false,
     };
     let root_uuid = emitter.emit(&patch.root)?;
 
@@ -237,6 +247,12 @@ fn graft(
 
     // New constants go in front of the first non-constant neuron:
     // `creature_validate` rule 11 rejects a constant that follows a hidden one.
+    // Issue #150: when every split's condition constant edge was dropped as a
+    // redundant zero, a constant this graft would newly create is dead weight.
+    // A champion-owned constant is never in `new_constants`, so is never touched.
+    if !emitter.condition_one_used {
+        new_constants.retain(|c| c.uuid != emitter.ones.condition);
+    }
     let base = with_constants(target, new_constants);
     let mut creature = graft_if_nodes(&base, &emitter.specs)
         .map_err(|e| refuse(format!("NEAT-AI-core refused the graft: {e:?}")))?;
@@ -473,11 +489,20 @@ struct Emitter<'a> {
     counter: usize,
     input: usize,
     existing: &'a HashSet<&'a str>,
+    /// Whether any emitted split kept an edge from `ones.condition` (Issue #150).
+    condition_one_used: bool,
 }
 
 impl Emitter<'_> {
     fn fresh(&mut self, tag: &str) -> Result<String, Incompatibility> {
-        let uuid = format!("{}-{tag}{}", self.prefix, self.counter);
+        self.fresh_marked(tag, "")
+    }
+
+    /// As [`Self::fresh`], with `suffix` appended after the counter. A split
+    /// whose redundant zero edges were omitted carries them there (see
+    /// [`crate::harvest::OMITTED_ZEROS_MARK`]).
+    fn fresh_marked(&mut self, tag: &str, suffix: &str) -> Result<String, Incompatibility> {
+        let uuid = format!("{}-{tag}{}{suffix}", self.prefix, self.counter);
         self.counter += 1;
         if self.existing.contains(uuid.as_str()) {
             return Err(refuse(format!("uuid `{uuid}` is already taken")));
@@ -506,6 +531,9 @@ impl Emitter<'_> {
         }
     }
 
+    /// Issue #150: the condition role's exact-zero Input/Constant edges that core
+    /// reports redundant are not emitted, and `condition_one_used` records whether
+    /// the condition constant survived so `graft` can skip an unused new one.
     fn emit(&mut self, node: &Node) -> Result<String, Incompatibility> {
         match node {
             Node::Leaf { .. } => Err(refuse("patch root is a bare leaf")),
@@ -516,9 +544,8 @@ impl Emitter<'_> {
             } => {
                 let (left_src, left_w) = self.branch_source(left, false)?;
                 let (right_src, right_w) = self.branch_source(right, true)?;
-                let uuid = self.fresh("if")?;
-                let mut spec = IfNodeSpec::new(uuid.clone(), 0.0);
                 let mut seen = HashSet::new();
+                let mut role: Vec<(String, f64, ZeroEdgeSource)> = Vec::new();
                 for t in &condition.terms {
                     if t.feature >= self.input {
                         return Err(refuse(format!(
@@ -532,12 +559,66 @@ impl Emitter<'_> {
                             t.feature
                         )));
                     }
-                    spec = spec.with_condition(format!("input-{}", t.feature), f64::from(t.weight));
+                    role.push((
+                        format!("input-{}", t.feature),
+                        f64::from(t.weight),
+                        ZeroEdgeSource::Input,
+                    ));
                 }
                 // The split point rides as a weight on the condition constant:
                 // Σ w·x − threshold > 0 ⇔ right.
+                role.push((
+                    self.ones.condition.clone(),
+                    f64::from(-condition.threshold),
+                    ZeroEdgeSource::Constant,
+                ));
+                // Issue #150: core decides which exact-zero edges are redundant,
+                // so they are never built.
+                let kinds: Vec<(ZeroEdgeSource, f64)> =
+                    role.iter().map(|(_, w, k)| (*k, *w)).collect();
+                let dropped = redundant_zero_role_edges(&kinds);
+                // The omitted edges are the only part of the patch's identity
+                // the graph no longer carries, so the node's name records them:
+                // which terms (position, feature, sign of the zero) and a
+                // negative-zero threshold. Harvest restores them and the id
+                // check still decides whether the rebuild is the same patch.
+                let mut omitted: Vec<String> = Vec::new();
+                for (i, (source, weight, kind)) in role.iter().enumerate() {
+                    if !dropped.contains(&i) {
+                        continue;
+                    }
+                    let negative = weight.is_sign_negative();
+                    if *kind == ZeroEdgeSource::Constant {
+                        // The edge weight is `-threshold`: a negative zero
+                        // threshold is a positive zero weight.
+                        if !negative {
+                            omitted.push("tm".to_string());
+                        }
+                    } else if let Some(feature) = source.strip_prefix("input-") {
+                        omitted.push(format!("{i}{}{feature}", if negative { 'm' } else { 'p' }));
+                    }
+                }
+                let suffix = if omitted.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "{}{}",
+                        crate::harvest::OMITTED_ZEROS_MARK,
+                        omitted.join("_")
+                    )
+                };
+                let uuid = self.fresh_marked("if", &suffix)?;
+                let mut spec = IfNodeSpec::new(uuid.clone(), 0.0);
+                for (i, (source, weight, kind)) in role.into_iter().enumerate() {
+                    if dropped.contains(&i) {
+                        continue;
+                    }
+                    if kind == ZeroEdgeSource::Constant {
+                        self.condition_one_used = true;
+                    }
+                    spec = spec.with_condition(source, weight);
+                }
                 spec = spec
-                    .with_condition(self.ones.condition.clone(), f64::from(-condition.threshold))
                     .with_positive(right_src, right_w)
                     .with_negative(left_src, left_w);
                 self.specs.push(spec);
@@ -802,5 +883,170 @@ mod tests {
     fn the_result_compiles_under_neat_ai_core() {
         let out = applied(&stump_patch(), &evolved_descendant(2.0, 0.5));
         compile_creature(&out).unwrap();
+    }
+
+    /// Synapses feeding the one IF node `patch` grafted (Issue #150).
+    fn into_if<'a>(out: &'a CreatureExport, patch: &Patch) -> Vec<&'a neat_core::SynapseExport> {
+        let prefix = format!("{}-if", patch.uuid_prefix());
+        let ifs: Vec<&str> = out
+            .neurons
+            .iter()
+            .filter(|n| n.uuid.starts_with(&prefix))
+            .map(|n| n.uuid.as_str())
+            .collect();
+        assert_eq!(ifs.len(), 1, "{ifs:?}");
+        out.synapses
+            .iter()
+            .filter(|s| s.to_uuid == ifs[0])
+            .collect()
+    }
+
+    fn zero_stump(left: f32, right: f32) -> Patch {
+        Patch::new(0, Node::stump(1, 0.0, left, right), Provenance::default())
+    }
+
+    #[test]
+    fn a_zero_threshold_emits_no_zero_condition_edge_and_no_dead_constant() {
+        let parent = linear_hidden_creature(2.0);
+        let patch = zero_stump(-0.1, 0.25);
+        let Application::Applied {
+            creature,
+            added_uuids,
+            ..
+        } = apply(&patch, &parent).unwrap()
+        else {
+            panic!("expected the patch to apply");
+        };
+        let out = *creature;
+        validate_source_creature(&out).unwrap();
+        assert!(
+            !out.synapses
+                .iter()
+                .any(|s| s.from_uuid == "forest-one-a" || s.weight == 0.0),
+            "no zero or condition-constant edge: {:?}",
+            out.synapses
+        );
+        assert!(!out.neurons.iter().any(|n| n.uuid == "forest-one-a"));
+        assert_eq!(added_uuids.len(), 3, "{added_uuids:?}");
+        assert!(added_uuids.contains(&"forest-one-b".to_string()));
+        assert!(added_uuids.contains(&"forest-one-c".to_string()));
+        assert_eq!(
+            out.neurons.len(),
+            parent.neurons.len() + 3,
+            "two role constants and the IF node only"
+        );
+        let mut net = compile_creature(&out).unwrap();
+        for (x0, x1, c) in [
+            (0.5_f32, -1.0_f32, -0.1_f32),
+            (0.5, 0.0, -0.1),
+            (-0.5, 0.001, 0.25),
+            (1.5, 2.0, 0.25),
+        ] {
+            let expected = 2.0 * x0 + c;
+            let got = net.activate(&[x0, x1], 1)[0];
+            assert!(
+                (got - expected).abs() < 1e-5,
+                "x=({x0},{x1}): {got} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_threshold_leaves_champion_owned_constants_untouched() {
+        let parent = linear_hidden_creature(2.0);
+        let first = applied(&stump_patch(), &parent);
+        let constants = |c: &CreatureExport| {
+            c.neurons
+                .iter()
+                .filter(|n| n.neuron_type == "constant")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let before = constants(&first);
+        assert_eq!(before.len(), 3);
+        let patch = zero_stump(-0.1, 0.25);
+        let out = applied(&patch, &first);
+        validate_source_creature(&out).unwrap();
+        assert_eq!(constants(&out), before);
+        let edges = into_if(&out, &patch);
+        assert!(edges.iter().all(|s| s.from_uuid != "forest-one-a"));
+        assert!(edges.iter().all(|s| s.weight != 0.0));
+    }
+
+    #[test]
+    fn a_zero_term_weight_beside_a_live_term_is_not_emitted() {
+        let root = Node::Split {
+            condition: Condition {
+                terms: vec![
+                    Term {
+                        feature: 0,
+                        weight: 0.5,
+                    },
+                    Term {
+                        feature: 1,
+                        weight: 0.0,
+                    },
+                ],
+                threshold: 0.3,
+            },
+            left: Box::new(Node::leaf(-0.1)),
+            right: Box::new(Node::leaf(0.4)),
+        };
+        let patch = Patch::new(0, root, Provenance::default());
+        let out = applied(&patch, &linear_hidden_creature(2.0));
+        validate_source_creature(&out).unwrap();
+        let edges = into_if(&out, &patch);
+        assert!(edges.iter().all(|s| s.from_uuid != "input-1"), "{edges:?}");
+        assert!(edges.iter().any(|s| s.from_uuid == "input-0"));
+        assert!(
+            edges
+                .iter()
+                .any(|s| s.from_uuid == "forest-one-a" && (s.weight + 0.3).abs() < 1e-6)
+        );
+    }
+
+    #[test]
+    fn an_all_zero_condition_keeps_one_condition_edge() {
+        let root = Node::Split {
+            condition: Condition {
+                terms: vec![Term {
+                    feature: 0,
+                    weight: 0.0,
+                }],
+                threshold: 0.0,
+            },
+            left: Box::new(Node::leaf(-0.1)),
+            right: Box::new(Node::leaf(0.4)),
+        };
+        let patch = Patch::new(0, root, Provenance::default());
+        let out = applied(&patch, &linear_hidden_creature(2.0));
+        validate_source_creature(&out).unwrap();
+        let edges = into_if(&out, &patch);
+        let from_condition: Vec<_> = edges
+            .iter()
+            .filter(|s| s.from_uuid == "input-0" || s.from_uuid == "forest-one-a")
+            .collect();
+        assert_eq!(from_condition.len(), 1, "{edges:?}");
+        assert_eq!(from_condition[0].from_uuid, "forest-one-a");
+        assert!(out.neurons.iter().any(|n| n.uuid == "forest-one-a"));
+    }
+
+    #[test]
+    fn a_zero_leaf_keeps_its_required_branch_edge() {
+        let patch = zero_stump(0.0, 0.25);
+        let out = applied(&patch, &linear_hidden_creature(2.0));
+        validate_source_creature(&out).unwrap();
+        let edges = into_if(&out, &patch);
+        assert!(
+            edges
+                .iter()
+                .any(|s| s.from_uuid == "forest-one-c" && s.weight == 0.0),
+            "{edges:?}"
+        );
+        assert!(
+            edges
+                .iter()
+                .any(|s| s.from_uuid == "forest-one-b" && s.weight == 0.25)
+        );
     }
 }

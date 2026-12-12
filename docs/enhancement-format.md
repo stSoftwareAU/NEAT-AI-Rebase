@@ -130,21 +130,29 @@ to reproduce it.
 
 | `strategy` | Extra field | What is reproduced |
 | --- | --- | --- |
-| `meanAblation` | `mean` | `bias_j += mean · w_ij` for every outgoing synapse, then core's post-prune cleanup (`compact_creature`, `PostPrune`). Approximate. |
-| `identityCollapse` | — | Fold a hidden IDENTITY neuron's bias downstream and bypass `x → y → z` as `x → z` with the product weight, merging into a parallel synapse where one exists, then the same core cleanup. Exact. |
+| `meanAblation` | `mean` | `bias_j += mean · w_ij` for every outgoing synapse, then core's exact zero-weight pruning (Issue #150) and post-prune cleanup (`compact_creature`, `PostPrune`). Approximate. |
+| `identityCollapse` | — | Fold a hidden IDENTITY neuron's bias downstream and bypass `x → y → z` as `x → z` with the product weight, merging into a parallel synapse where one exists, then the same zero-weight pruning and core cleanup. Exact. |
 
 #### Cleanup after the removal
 
-Both strategies then clean up whatever the removal left dead or orphaned, by
-calling NEAT-AI-core's `compact_creature` in `PostPrune` mode (Issue #144).
+Both strategies first run NEAT-AI-core's exact zero-weight pruning
+(`prune_zero_weight_synapses`, Issue #150) once over the edited creature, so
+cancellation or underflow residue is not emitted as a zero-weight synapse. The
+pruning covers the whole edited creature, including a redundant zero the
+champion already carried. Core
+decides what is zero; a tiny non-zero weight is kept, and a zero a role still
+needs is kept. A non-finite weight fails closed. They then clean up whatever
+the removal left dead or orphaned, by calling `compact_creature` in `PostPrune`
+mode (Issue #144).
 
 * **Refusals stay in Rebase.** Before core is called, Rebase walks the
   cleanup on a scratch copy and fails closed, as it always has, when a hidden
   neuron the removal leaves without an inward synapse is aggregate, has a
   typed outward synapse, or feeds an aggregate neuron.
-* **No cleanup, no core call.** When the removal leaves nothing dead or
-  orphaned, core is not called, and the rest of the champion is returned as it
-  was.
+* **No cleanup, no core cleanup call.** When the removal leaves nothing dead or
+  orphaned, `compact_creature` is not called, and the rest of the champion is
+  returned as it was apart from redundant exact-zero synapses, which the
+  zero-weight pruning removes wherever they are.
 * **An orphan becomes constant support.** A hidden neuron left without an
   inward synapse is folded into a bias-1 constant (an existing one where there
   is one) with rescaled outward weights, not into downstream biases.

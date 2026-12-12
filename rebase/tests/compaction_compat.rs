@@ -19,13 +19,15 @@ use neat_core::{
 
 /// A champion carrying a removable hidden neuron (`h_keep`) and structure
 /// core's Safe compaction rewrites: a dead hidden branch (`h_dead`, which
-/// feeds nothing) and a zero-weight synapse.
+/// feeds nothing) and a zero-weight synapse. `h_keep` uses a non-IDENTITY
+/// squash (TANH) because core's identity folds would otherwise remove an
+/// IDENTITY relay itself, leaving nothing for the removal to replay onto.
 fn uncompacted_champion() -> CreatureExport {
     creature(
         2,
         1,
         vec![
-            neuron("hidden", "h_keep", 0.0, Some("IDENTITY")),
+            neuron("hidden", "h_keep", 0.0, Some("TANH")),
             neuron("hidden", "h_dead", 0.0, Some("IDENTITY")),
             neuron("output", "output-0", 0.0, Some("IDENTITY")),
         ],
