@@ -268,6 +268,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::needless_update)]
     fn outputs_not_last_is_refused() {
         let mut c = identity_creature(1, 1);
         c.neurons.push(neat_core::NeuronExport {
@@ -276,6 +277,7 @@ mod tests {
             uuid: "trailing-hidden".into(),
             bias: 0.0,
             squash: Some("IDENTITY".into()),
+            ..Default::default()
         });
         assert_eq!(outputs_are_last(&c), Err(CreatureFault::OutputsNotLast));
     }
