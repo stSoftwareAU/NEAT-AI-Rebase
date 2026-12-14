@@ -241,13 +241,13 @@ dependencies = [
 
 [[package]]
 name = "neat-compact-f32"
-version = "0.37.4"
-source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.37.4#4e152aa8352ac94116fdb93a8b65621ca2171c40"
+version = "0.38.2"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.38.2#a41ee3beadbb86ae8d0c6693de5734455c811a73"
 
 [[package]]
 name = "neat-core"
-version = "0.37.4"
-source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.37.4#4e152aa8352ac94116fdb93a8b65621ca2171c40"
+version = "0.38.2"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.38.2#a41ee3beadbb86ae8d0c6693de5734455c811a73"
 dependencies = [
  "neat-compact-f32",
  "serde",
