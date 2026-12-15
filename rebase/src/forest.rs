@@ -435,6 +435,7 @@ fn free_one_names(
     Ok(out)
 }
 
+#[allow(clippy::needless_update)]
 fn allocate_ones(
     target: &CreatureExport,
     existing: &HashSet<&str>,
@@ -459,6 +460,7 @@ fn allocate_ones(
             uuid: name.clone(),
             bias: 1.0,
             squash: None,
+            ..Default::default()
         });
         ones.push(name);
     }
