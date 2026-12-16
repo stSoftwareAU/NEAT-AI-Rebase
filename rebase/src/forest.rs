@@ -406,7 +406,10 @@ pub struct Anchor {
 /// - [`GraftHelperError::UnknownSquash`] when a neuron walked to names a squash
 ///   neat-core cannot parse.
 /// - [`GraftHelperError::UnsupportedOutputSquash`] when one aggregates with a
-///   squash that is neither additive nor `MINIMUM`/`MAXIMUM` (`MEAN`, `HYPOT`).
+///   squash that is neither additive nor `MINIMUM`/`MAXIMUM`. Core v0.45 has
+///   no such aggregate (`MEAN` and `HYPOT` were removed and are now refused as
+///   [`GraftHelperError::UnknownSquash`]), so this is a fail-closed guard for
+///   any aggregate core adds later.
 /// - [`GraftHelperError::NoAnchor`] when the walk finds nowhere a correction can
 ///   be added (ambiguous or constant-only clamp, zero or non-finite gain, a
 ///   non-additive squash behind the clamp, or too deep a stack of aggregates).
@@ -438,9 +441,10 @@ pub fn resolve_anchor(
         }
         if squash.is_aggregate() {
             if !matches!(squash, SquashType::Minimum | SquashType::Maximum) {
-                // MEAN divides by a synapse count the graft would change;
-                // HYPOT is not linear in any source. Neither can be added to
-                // or walked past.
+                // Core v0.45 has no aggregate besides MINIMUM, MAXIMUM and IF
+                // (MEAN and HYPOT were removed and now fail to parse above).
+                // This guards any aggregate core adds later: one that is not
+                // known to be additive or walkable must not be grafted onto.
                 return Err(GraftHelperError::UnsupportedOutputSquash(name.to_string()));
             }
             let mut sources = target
@@ -960,15 +964,19 @@ mod tests {
     }
 
     #[test]
-    fn a_mean_output_is_an_unsupported_output_squash() {
+    fn a_mean_output_is_refused_as_an_unknown_squash() {
+        // neat-core v0.45 removed `MEAN`, so it no longer parses at all.
         let mean = creature_with_output_squash("MEAN");
         assert_eq!(
             resolve_anchor(&mean, "output-0").err(),
-            Some(GraftHelperError::UnsupportedOutputSquash("MEAN".into()))
+            Some(GraftHelperError::UnknownSquash {
+                uuid: "output-0".into(),
+                name: "MEAN".into(),
+                error: "Unknown squash function: MEAN".into(),
+            })
         );
-        // The refusal Rebase itself returns is unchanged.
         let expected = Incompatibility::Precondition(
-            "output squash `MEAN` is neither additive nor linear in any one source".into(),
+            "squash `MEAN` on `output-0`: Unknown squash function: MEAN".into(),
         );
         assert_eq!(graft_anchor(&mean, 0).unwrap_err(), expected);
         assert_eq!(apply(&stump_patch(), &mean).unwrap_err(), expected);
