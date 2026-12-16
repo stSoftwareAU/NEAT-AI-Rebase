@@ -154,6 +154,11 @@ pub struct OckhamRemoval {
 /// Internally tagged by `kind`, so an unknown kind fails to deserialise rather
 /// than arriving as a half-understood enhancement — the fail-closed rule of
 /// Issue #1.
+// A patch now carries the full Forests format (parent, quantise provenance), so
+// it is the large variant. It is boxed nowhere on purpose: `Payload::ForestPatch
+// { patch }` is constructed and matched by NEAT-AI-Forests directly, and the
+// enum is a short-lived value, never held in bulk.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Payload {

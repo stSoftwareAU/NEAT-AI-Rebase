@@ -21,8 +21,10 @@
 //!   `improvedScore` are its own honest zero, so the journal cannot show what
 //!   the producer measured against what the rebase delivered;
 //! * **it reconstructs rather than records** — any divergence between what
-//!   Forests emits and what [`crate::patch`] mirrors shows up as an id mismatch
-//!   and a skipped patch, whereas a filed bundle has nothing to diverge from;
+//!   Forests emitted and what a published creature still shows (Forests now uses
+//!   [`crate::patch`] directly, so the types themselves cannot drift) shows up
+//!   as an id mismatch and a skipped patch, whereas a filed bundle has nothing
+//!   to diverge from;
 //! * **its order is inferred** — the engine's cumulative prefixes only mean
 //!   something when "the first two" means the same at both ends, and a harvest
 //!   sorts by id, which is stable but arbitrary.
@@ -105,6 +107,16 @@ pub enum PatchLogError {
         /// Version this build implements.
         supported: u32,
     },
+    /// A patch whose shape needs a newer format than this build grafts — a
+    /// refinement (`parent`), a hidden-neuron term or a linear leaf — even
+    /// though its `version` field says otherwise. Filing it would record a
+    /// patch the graft cannot replay.
+    UnreplayablePatchShape {
+        /// The lowest format version that can carry the patch.
+        required: u32,
+        /// Version this build implements.
+        supported: u32,
+    },
     /// A weight, threshold or leaf that is not finite; the graft would refuse
     /// it, so it is refused here.
     NonFiniteTree,
@@ -148,6 +160,13 @@ impl std::fmt::Display for PatchLogError {
             Self::UnsupportedPatchVersion { found, supported } => write!(
                 f,
                 "patch format version {found} is not supported (this build implements {supported})"
+            ),
+            Self::UnreplayablePatchShape {
+                required,
+                supported,
+            } => write!(
+                f,
+                "patch uses a format version {required} shape (a parent, a hidden-neuron term or a linear leaf); this build grafts version {supported} only"
             ),
             Self::NonFiniteTree => {
                 write!(f, "patch carries a non-finite weight, threshold or leaf")
@@ -411,6 +430,12 @@ impl PatchLog {
                 supported: PATCH_FORMAT_VERSION,
             });
         }
+        if patch.required_version() > PATCH_FORMAT_VERSION {
+            return Err(PatchLogError::UnreplayablePatchShape {
+                required: patch.required_version(),
+                supported: PATCH_FORMAT_VERSION,
+            });
+        }
         if !patch.root.is_finite() {
             return Err(PatchLogError::NonFiniteTree);
         }
@@ -629,16 +654,7 @@ mod tests {
             0,
             Node::Split {
                 condition: Condition {
-                    terms: vec![
-                        Term {
-                            feature: 0,
-                            weight: 1.0,
-                        },
-                        Term {
-                            feature: 0,
-                            weight: -0.5,
-                        },
-                    ],
+                    terms: vec![Term::input(0, 1.0), Term::input(0, -0.5)],
                     threshold: 0.0,
                 },
                 left: Box::new(Node::leaf(0.0)),
@@ -671,6 +687,50 @@ mod tests {
             "{err}"
         );
         assert!(log.is_empty());
+    }
+
+    /// A patch that says version 1 but carries a v2 field is refused rather
+    /// than filed; the same patch without the field is accepted.
+    #[test]
+    fn a_version_2_shape_under_a_version_1_label_is_refused() {
+        use crate::patch::{Attach, BranchRole};
+        let accepts = |patch: &Patch| log().accept(patch, 0.51).map(|_| ());
+        let plain = stump(0, 0.01);
+        assert!(accepts(&plain).is_ok());
+
+        let mut parented = plain.clone();
+        parented.parent = Some(Attach {
+            uuid: "x".into(),
+            role: BranchRole::Positive,
+        });
+        assert_eq!(parented.version, 1);
+        let err = accepts(&parented).unwrap_err();
+        assert!(
+            matches!(err, PatchLogError::UnreplayablePatchShape { .. }),
+            "{err}"
+        );
+
+        let mut linear = plain.clone();
+        if let Node::Split { left, .. } = &mut linear.root {
+            **left = Node::linear_leaf(0.0, vec![(1, 0.5)]);
+        }
+        assert_eq!(linear.version, 1);
+        let err = accepts(&linear).unwrap_err();
+        assert!(
+            matches!(err, PatchLogError::UnreplayablePatchShape { .. }),
+            "{err}"
+        );
+
+        let mut hidden = plain.clone();
+        if let Node::Split { condition, .. } = &mut hidden.root {
+            condition.terms = vec![Term::hidden("h", 1.0)];
+        }
+        assert_eq!(hidden.version, 1);
+        let err = accepts(&hidden).unwrap_err();
+        assert!(
+            matches!(err, PatchLogError::UnreplayablePatchShape { .. }),
+            "{err}"
+        );
     }
 
     #[test]

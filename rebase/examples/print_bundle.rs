@@ -32,6 +32,7 @@ fn main() {
                     incumbent_checksum: context.base_checksum.clone(),
                     seed: None,
                     notes: vec![],
+                    quantise: None,
                 },
             ),
         },

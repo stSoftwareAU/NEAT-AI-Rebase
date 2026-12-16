@@ -83,6 +83,7 @@ fn first_patch() -> Patch {
             incumbent_checksum: "abc".into(),
             seed: Some(7),
             notes: vec!["sampled".into()],
+            quantise: None,
         },
     )
 }
