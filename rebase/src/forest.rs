@@ -57,9 +57,11 @@
 //! measured in. The walk descends only where the choice is unambiguous, and
 //! fails closed otherwise. Nothing pre-existing is ever rewritten.
 //!
-//! This mirrors `forests::graft`; keeping the two in step is what makes a
-//! rebased candidate the same creature Forests would have published, only on a
-//! newer parent.
+//! NEAT-AI-Forests now uses these definitions directly (NEAT-AI-Forests Issue
+//! #184) — the patch types in [`crate::patch`] and the graft helpers below
+//! ([`free_one_names`], [`allocate_ones`], [`with_constants`],
+//! [`resolve_anchor`]) — so a rebased candidate is the same creature Forests
+//! would have published, only on a newer parent.
 
 use std::collections::{HashMap, HashSet};
 
@@ -80,7 +82,18 @@ use crate::patch::{MAX_PATCH_DEPTH, Node, Patch};
 const MAX_ANCHOR_DEPTH: usize = 8;
 
 /// Who owns the three bias-1 constants a graft's `IF` nodes read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum GraftConstants {
     /// One set of three shared by every patch on the creature — reused from
     /// the champion's own bias-1 constants where it has them, else created
@@ -156,6 +169,58 @@ fn refuse(message: impl Into<String>) -> Incompatibility {
     Incompatibility::Precondition(message.into())
 }
 
+/// Why one of the public graft helpers ([`resolve_anchor`],
+/// [`free_one_names`], [`allocate_ones`]) could not do its job.
+///
+/// [`Display`](std::fmt::Display) gives the text Rebase's own refusals carry,
+/// and `From<GraftHelperError> for Incompatibility` wraps that text in
+/// [`Incompatibility::Precondition`], so [`apply`] and [`graft_anchor`] refuse
+/// with the same messages as before. A caller driving the helpers directly can
+/// match on the variant instead of the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraftHelperError {
+    /// No neuron a correction can be added to; carries the reason.
+    NoAnchor(String),
+    /// The output (or a neuron walked to) aggregates with a squash that is
+    /// neither additive nor `MINIMUM`/`MAXIMUM`; carries the squash name.
+    UnsupportedOutputSquash(String),
+    /// A squash name neat-core cannot parse.
+    UnknownSquash {
+        /// The neuron carrying the squash.
+        uuid: String,
+        /// The squash name as written.
+        name: String,
+        /// neat-core's parse error text.
+        error: String,
+    },
+    /// No free constant name; carries the `<prefix>-one-*` pattern.
+    NoFreeName(String),
+}
+
+impl std::fmt::Display for GraftHelperError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoAnchor(reason) => f.write_str(reason),
+            Self::UnsupportedOutputSquash(name) => write!(
+                f,
+                "output squash `{name}` is neither additive nor linear in any one source"
+            ),
+            Self::UnknownSquash { uuid, name, error } => {
+                write!(f, "squash `{name}` on `{uuid}`: {error}")
+            }
+            Self::NoFreeName(pattern) => write!(f, "no free constant name for `{pattern}`"),
+        }
+    }
+}
+
+impl std::error::Error for GraftHelperError {}
+
+impl From<GraftHelperError> for Incompatibility {
+    fn from(e: GraftHelperError) -> Self {
+        refuse(e.to_string())
+    }
+}
+
 fn graft(
     patch: &Patch,
     target: &CreatureExport,
@@ -165,6 +230,17 @@ fn graft(
         return Err(refuse(format!(
             "patch format version {} is not supported (this build implements {})",
             patch.version,
+            crate::patch::PATCH_FORMAT_VERSION
+        )));
+    }
+    // The `version` field is a label the producer wrote; the shape is what
+    // this graft would have to honour. A refinement, a hidden-neuron term or a
+    // linear leaf labelled version 1 would otherwise be grafted with its
+    // parent, neuron or slopes silently ignored.
+    if patch.required_version() > crate::patch::PATCH_FORMAT_VERSION {
+        return Err(refuse(format!(
+            "patch needs format version {} (a parent, a hidden-neuron term or a linear leaf) but this build grafts version {} only",
+            patch.required_version(),
             crate::patch::PATCH_FORMAT_VERSION
         )));
     }
@@ -196,7 +272,7 @@ fn graft(
     outputs_are_last(target).map_err(|e| refuse(e.to_string()))?;
 
     let output_neuron = output_uuid(target, patch.output).map_err(|e| refuse(e.to_string()))?;
-    let anchor = resolve_anchor(target, &output_neuron)?;
+    let anchor = resolve_anchor(target, &output_neuron).map_err(Incompatibility::from)?;
     // A correction of `c` at the anchor is worth `gain · c` at the output, so
     // the outward edge carries `1 / gain` and the patch's leaves stay in the
     // output space the residuals were measured in.
@@ -204,7 +280,8 @@ fn graft(
 
     let existing: HashSet<&str> = target.neurons.iter().map(|x| x.uuid.as_str()).collect();
     let prefix = patch.uuid_prefix();
-    let (ones, mut new_constants) = allocate_ones(target, &existing, &prefix, options.constants)?;
+    let (ones, mut new_constants) = allocate_ones(target, &existing, &prefix, options.constants)
+        .map_err(Incompatibility::from)?;
     let mut emitter = Emitter {
         prefix,
         ones: RoleOnes {
@@ -301,20 +378,45 @@ pub fn graft_anchor(
         )));
     }
     let uuid = output_uuid(creature, output).map_err(|e| refuse(e.to_string()))?;
-    let anchor = resolve_anchor(creature, &uuid)?;
+    let anchor = resolve_anchor(creature, &uuid).map_err(Incompatibility::from)?;
     Ok((anchor.uuid, anchor.gain))
 }
 
 /// Where a correction can enter the creature, and what it is worth at the
 /// output once it does.
-struct Anchor {
-    uuid: String,
-    /// `d(output) / d(anchor activation)` along the branch walked.
-    gain: f64,
-    squash: SquashType,
+pub struct Anchor {
+    /// Neuron the patch root's outward edge attaches to.
+    pub uuid: String,
+    /// `d(output) / d(anchor activation)` along the branch walked — the
+    /// product of the synapse weights passed on the way down.
+    pub gain: f64,
+    /// The anchor's squash, already parsed.
+    pub squash: SquashType,
 }
 
-fn resolve_anchor(target: &CreatureExport, output_uuid: &str) -> Result<Anchor, Incompatibility> {
+/// Find the neuron a correction for `output_uuid` can be added to, and what a
+/// correction there is worth at the output.
+///
+/// A point-wise or `IF` output is its own anchor. A `MINIMUM`/`MAXIMUM` clamp
+/// is walked past onto the one source it selects, multiplying the gain; the
+/// walk fails closed wherever the choice is ambiguous or not additive.
+///
+/// # Errors
+///
+/// - [`GraftHelperError::UnknownSquash`] when a neuron walked to names a squash
+///   neat-core cannot parse.
+/// - [`GraftHelperError::UnsupportedOutputSquash`] when one aggregates with a
+///   squash that is neither additive nor `MINIMUM`/`MAXIMUM`. Core v0.45 has
+///   no such aggregate (`MEAN` and `HYPOT` were removed and are now refused as
+///   [`GraftHelperError::UnknownSquash`]), so this is a fail-closed guard for
+///   any aggregate core adds later.
+/// - [`GraftHelperError::NoAnchor`] when the walk finds nowhere a correction can
+///   be added (ambiguous or constant-only clamp, zero or non-finite gain, a
+///   non-additive squash behind the clamp, or too deep a stack of aggregates).
+pub fn resolve_anchor(
+    target: &CreatureExport,
+    output_uuid: &str,
+) -> Result<Anchor, GraftHelperError> {
     let by_uuid: HashMap<&str, &NeuronExport> = target
         .neurons
         .iter()
@@ -325,10 +427,13 @@ fn resolve_anchor(target: &CreatureExport, output_uuid: &str) -> Result<Anchor, 
     for depth in 0..=MAX_ANCHOR_DEPTH {
         let neuron = by_uuid
             .get(uuid.as_str())
-            .ok_or_else(|| refuse(format!("`{uuid}` names no neuron")))?;
+            .ok_or_else(|| GraftHelperError::NoAnchor(format!("`{uuid}` names no neuron")))?;
         let name = neuron.squash.as_deref().unwrap_or("IDENTITY");
-        let squash = parse_squash_name(name)
-            .map_err(|e| refuse(format!("squash `{name}` on `{uuid}`: {e}")))?;
+        let squash = parse_squash_name(name).map_err(|e| GraftHelperError::UnknownSquash {
+            uuid: uuid.clone(),
+            name: name.to_string(),
+            error: e.to_string(),
+        })?;
         // An `IF` takes the correction on both branches, and an IDENTITY takes
         // it in a sum it does not squash — either is additive wherever it sits.
         if squash == SquashType::If || squash == SquashType::Identity {
@@ -336,12 +441,11 @@ fn resolve_anchor(target: &CreatureExport, output_uuid: &str) -> Result<Anchor, 
         }
         if squash.is_aggregate() {
             if !matches!(squash, SquashType::Minimum | SquashType::Maximum) {
-                // MEAN divides by a synapse count the graft would change;
-                // HYPOT is not linear in any source. Neither can be added to
-                // or walked past.
-                return Err(refuse(format!(
-                    "output squash `{name}` is neither additive nor linear in any one source"
-                )));
+                // Core v0.45 has no aggregate besides MINIMUM, MAXIMUM and IF
+                // (MEAN and HYPOT were removed and now fail to parse above).
+                // This guards any aggregate core adds later: one that is not
+                // known to be additive or walkable must not be grafted onto.
+                return Err(GraftHelperError::UnsupportedOutputSquash(name.to_string()));
             }
             let mut sources = target
                 .synapses
@@ -353,18 +457,20 @@ fn resolve_anchor(target: &CreatureExport, output_uuid: &str) -> Result<Anchor, 
                         .is_some_and(|n| n.neuron_type != "constant")
                 });
             let Some(step) = sources.next() else {
-                return Err(refuse(format!(
+                return Err(GraftHelperError::NoAnchor(format!(
                     "`{uuid}` (`{name}`) selects between inputs and constants only"
                 )));
             };
             if sources.next().is_some() {
-                return Err(refuse(format!(
+                return Err(GraftHelperError::NoAnchor(format!(
                     "`{uuid}` (`{name}`) selects between two or more neurons; no one branch carries the correction"
                 )));
             }
             gain *= step.weight;
             if !gain.is_finite() || gain == 0.0 {
-                return Err(refuse(format!("the gain through `{uuid}` is {gain}")));
+                return Err(GraftHelperError::NoAnchor(format!(
+                    "the gain through `{uuid}` is {gain}"
+                )));
             }
             uuid = step.from_uuid.clone();
             continue;
@@ -375,11 +481,11 @@ fn resolve_anchor(target: &CreatureExport, output_uuid: &str) -> Result<Anchor, 
         if depth == 0 {
             return Ok(Anchor { uuid, gain, squash });
         }
-        return Err(refuse(format!(
+        return Err(GraftHelperError::NoAnchor(format!(
             "`{uuid}` behind the clamp squashes with `{name}`; a correction added there is not additive at the output"
         )));
     }
-    Err(refuse(format!(
+    Err(GraftHelperError::NoAnchor(format!(
         "more than {MAX_ANCHOR_DEPTH} aggregates stand between `{output_uuid}` and anything a correction can be added to"
     )))
 }
@@ -394,14 +500,21 @@ struct RoleOnes {
 
 /// `wanted` UUIDs for bias-1 constants that no neuron in the creature carries.
 ///
-/// A name already taken is skipped and the next free one used, rather than
-/// refusing: refusing would make every later graft on that champion fail too.
-fn free_one_names(
+/// Under [`GraftConstants::Shared`] the names are `forest-one-a/b/c`; under
+/// [`GraftConstants::PerPatch`] they are `<prefix>-one-c/p/n`. A name already
+/// taken is skipped and the next free one used, rather than refusing: refusing
+/// would make every later graft on that champion fail too.
+///
+/// # Errors
+///
+/// [`GraftHelperError::NoFreeName`] when no free name exists (unreachable for
+/// any finite creature).
+pub fn free_one_names(
     existing: &HashSet<&str>,
     wanted: usize,
     mode: GraftConstants,
     prefix: &str,
-) -> Result<Vec<String>, Incompatibility> {
+) -> Result<Vec<String>, GraftHelperError> {
     let letters = match mode {
         GraftConstants::Shared => ['a', 'b', 'c'],
         GraftConstants::PerPatch => ['c', 'p', 'n'],
@@ -428,26 +541,38 @@ fn free_one_names(
     if out.len() < wanted {
         // Unreachable for any finite creature; fail closed rather than emit a
         // creature with two neurons under one uuid.
-        return Err(refuse(format!(
-            "no free constant name for `{prefix}-one-*`"
-        )));
+        return Err(GraftHelperError::NoFreeName(format!("{prefix}-one-*")));
     }
     Ok(out)
 }
 
+/// Pick the three bias-1 constants a graft's `IF` nodes will read, plus the
+/// constant neurons that must be created for them.
+///
+/// [`GraftConstants::Shared`] reuses up to three of the target's own bias-1
+/// constants and creates the remainder; [`GraftConstants::PerPatch`] creates
+/// all three, named for the patch (`prefix` is `forest-<patch id>`). A reused
+/// constant is never mutated. A **frozen** constant is never reused, because
+/// the graft would add a synapse onto it (Forests Issue #176).
+///
+/// # Errors
+///
+/// [`GraftHelperError::NoFreeName`] when [`free_one_names`] finds no name.
 #[allow(clippy::needless_update)]
-fn allocate_ones(
+pub fn allocate_ones(
     target: &CreatureExport,
     existing: &HashSet<&str>,
     prefix: &str,
     mode: GraftConstants,
-) -> Result<(Vec<String>, Vec<NeuronExport>), Incompatibility> {
+) -> Result<(Vec<String>, Vec<NeuronExport>), GraftHelperError> {
     let mut ones: Vec<String> = match mode {
         GraftConstants::PerPatch => Vec::new(),
         GraftConstants::Shared => target
             .neurons
             .iter()
-            .filter(|n| n.neuron_type == "constant" && n.bias == 1.0 && n.squash.is_none())
+            .filter(|n| {
+                n.neuron_type == "constant" && n.bias == 1.0 && n.squash.is_none() && !n.is_frozen()
+            })
             .map(|n| n.uuid.clone())
             .take(3)
             .collect(),
@@ -469,7 +594,10 @@ fn allocate_ones(
 
 /// Clone `target` with `constants` listed ahead of its first non-constant
 /// neuron, which is where `creature_validate` rule 11 requires them.
-fn with_constants(target: &CreatureExport, constants: Vec<NeuronExport>) -> CreatureExport {
+///
+/// `target` must list its output neurons last, as [`crate::creature::outputs_are_last`]
+/// checks.
+pub fn with_constants(target: &CreatureExport, constants: Vec<NeuronExport>) -> CreatureExport {
     let first_output = target.neurons.len() - target.output;
     let first_hidden = target.neurons[..first_output]
         .iter()
@@ -521,7 +649,12 @@ impl Emitter<'_> {
         positive: bool,
     ) -> Result<(String, f64), Incompatibility> {
         match node {
-            Node::Leaf { correction } => {
+            Node::Leaf { correction, slopes } => {
+                if !slopes.is_empty() {
+                    return Err(refuse(
+                        "patch has a linear leaf, which this graft does not build",
+                    ));
+                }
                 let one = if positive {
                     self.ones.positive.clone()
                 } else {
@@ -549,6 +682,11 @@ impl Emitter<'_> {
                 let mut seen = HashSet::new();
                 let mut role: Vec<(String, f64, ZeroEdgeSource)> = Vec::new();
                 for t in &condition.terms {
+                    if t.neuron.is_some() {
+                        return Err(refuse(
+                            "patch reads a hidden neuron, which this graft does not build",
+                        ));
+                    }
                     if t.feature >= self.input {
                         return Err(refuse(format!(
                             "patch reads feature {} but the champion has {} inputs",
@@ -778,16 +916,7 @@ mod tests {
     fn an_oblique_condition_grafts_one_synapse_per_term() {
         let root = Node::Split {
             condition: Condition {
-                terms: vec![
-                    Term {
-                        feature: 0,
-                        weight: 0.5,
-                    },
-                    Term {
-                        feature: 1,
-                        weight: -1.0,
-                    },
-                ],
+                terms: vec![Term::input(0, 0.5), Term::input(1, -1.0)],
                 threshold: 0.0,
             },
             left: Box::new(Node::leaf(0.0)),
@@ -802,16 +931,7 @@ mod tests {
     fn a_repeated_feature_in_one_condition_fails_closed() {
         let root = Node::Split {
             condition: Condition {
-                terms: vec![
-                    Term {
-                        feature: 0,
-                        weight: 0.5,
-                    },
-                    Term {
-                        feature: 0,
-                        weight: 0.25,
-                    },
-                ],
+                terms: vec![Term::input(0, 0.5), Term::input(0, 0.25)],
                 threshold: 0.0,
             },
             left: Box::new(Node::leaf(0.0)),
@@ -836,6 +956,68 @@ mod tests {
             .expect("the root attaches to the clamped body");
         assert!((root_edge.weight - 0.5).abs() < 1e-12, "{root_edge:?}");
     }
+
+    fn creature_with_output_squash(squash: &str) -> CreatureExport {
+        let mut c = clamped_output_creature();
+        c.neurons.last_mut().unwrap().squash = Some(squash.to_string());
+        c
+    }
+
+    #[test]
+    fn a_mean_output_is_refused_as_an_unknown_squash() {
+        // neat-core v0.45 removed `MEAN`, so it no longer parses at all.
+        let mean = creature_with_output_squash("MEAN");
+        assert_eq!(
+            resolve_anchor(&mean, "output-0").err(),
+            Some(GraftHelperError::UnknownSquash {
+                uuid: "output-0".into(),
+                name: "MEAN".into(),
+                error: "Unknown squash function: MEAN".into(),
+            })
+        );
+        let expected = Incompatibility::Precondition(
+            "squash `MEAN` on `output-0`: Unknown squash function: MEAN".into(),
+        );
+        assert_eq!(graft_anchor(&mean, 0).unwrap_err(), expected);
+        assert_eq!(apply(&stump_patch(), &mean).unwrap_err(), expected);
+    }
+
+    #[test]
+    fn an_unparseable_squash_is_an_unknown_squash() {
+        let bad = creature_with_output_squash("NOT-A-SQUASH");
+        match resolve_anchor(&bad, "output-0").err() {
+            Some(GraftHelperError::UnknownSquash { uuid, name, error }) => {
+                assert_eq!(uuid, "output-0");
+                assert_eq!(name, "NOT-A-SQUASH");
+                assert!(!error.is_empty());
+            }
+            other => panic!("expected UnknownSquash, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_clamp_over_two_non_constant_sources_has_no_anchor() {
+        let mut c = clamped_output_creature();
+        c.neurons.insert(
+            1,
+            crate::fixtures::neuron("hidden", "other", 0.0, Some("IDENTITY")),
+        );
+        c.synapses
+            .push(crate::fixtures::synapse("other", "output-0", 1.0));
+        let expected = "`output-0` (`MINIMUM`) selects between two or more neurons; no one branch carries the correction";
+        assert_eq!(
+            resolve_anchor(&c, "output-0").err(),
+            Some(GraftHelperError::NoAnchor(expected.into()))
+        );
+        assert_eq!(
+            graft_anchor(&c, 0).unwrap_err(),
+            Incompatibility::Precondition(expected.into())
+        );
+    }
+
+    // `GraftHelperError::NoFreeName` has no test: `free_one_names` scans
+    // `existing.len() + 2` rounds of three names each, so no finite `existing`
+    // can occupy them all.
 
     #[test]
     fn two_patches_stack_and_produce_a_distinct_creature() {
@@ -953,6 +1135,106 @@ mod tests {
         }
     }
 
+    /// Forests Issue #176: a frozen bias-1 constant is not reused as a shared
+    /// source (the graft would add a synapse to it); a fresh `forest-one-*`
+    /// constant is created instead. The unfrozen control is reused.
+    #[test]
+    fn a_frozen_constant_is_not_reused_as_a_shared_source() {
+        let with_one = |frozen: Option<bool>| {
+            let mut base = crate::fixtures::identity_creature(2, 1);
+            let mut one = crate::fixtures::neuron("constant", "champion-one", 1.0, None);
+            one.frozen = frozen;
+            base.neurons.insert(0, one);
+            base.synapses
+                .push(crate::fixtures::synapse("champion-one", "output-0", 0.1));
+            crate::creature::sort_synapses_canonically(&mut base);
+            base
+        };
+        let outgoing = |c: &CreatureExport| {
+            c.synapses
+                .iter()
+                .filter(|s| s.from_uuid == "champion-one")
+                .count()
+        };
+        let patch = Patch::new(0, Node::stump(1, 0.5, -0.05, 0.07), Provenance::default());
+
+        let frozen = with_one(Some(true));
+        let out = applied(&patch, &frozen);
+        assert_eq!(
+            outgoing(&out),
+            outgoing(&frozen),
+            "frozen constant gained a synapse"
+        );
+        let created = out
+            .neurons
+            .iter()
+            .filter(|n| n.uuid.starts_with("forest-one-"))
+            .count();
+        assert_eq!(created, 3, "a fresh forest-one-* trio is created");
+
+        let control = with_one(None);
+        let out = applied(&patch, &control);
+        assert!(
+            outgoing(&out) > outgoing(&control),
+            "unfrozen constant is reused"
+        );
+        let new_ones = |c: &CreatureExport| {
+            c.neurons
+                .iter()
+                .filter(|n| n.uuid.starts_with("forest-one-"))
+                .count()
+        };
+        assert_eq!(new_ones(&out), 2, "one of the three is the reused constant");
+    }
+
+    #[test]
+    fn graft_constants_serialise_in_kebab_case() {
+        assert_eq!(
+            serde_json::to_string(&GraftConstants::Shared).unwrap(),
+            r#""shared""#
+        );
+        assert_eq!(
+            serde_json::to_string(&GraftConstants::PerPatch).unwrap(),
+            r#""per-patch""#
+        );
+        assert_eq!(
+            serde_json::from_str::<GraftConstants>(r#""per-patch""#).unwrap(),
+            GraftConstants::PerPatch
+        );
+    }
+
+    /// A patch labelled version 1 that carries a v2 field is refused, never
+    /// grafted with the field ignored; without the field it grafts.
+    #[test]
+    fn a_version_2_shape_labelled_version_1_is_refused() {
+        use crate::patch::{Attach, BranchRole};
+        let target = linear_hidden_creature(2.0);
+        let plain = stump_patch();
+        assert!(apply(&plain, &target).is_ok());
+
+        let mut parented = plain.clone();
+        parented.parent = Some(Attach {
+            uuid: "x".into(),
+            role: BranchRole::Positive,
+        });
+        let mut linear = plain.clone();
+        if let Node::Split { left, .. } = &mut linear.root {
+            **left = Node::linear_leaf(0.0, vec![(0, 0.5)]);
+        }
+        let mut hidden = plain.clone();
+        if let Node::Split { condition, .. } = &mut hidden.root {
+            condition.terms = vec![Term::hidden("h", 1.0)];
+        }
+        for p in [parented, linear, hidden] {
+            assert_eq!(p.version, 1);
+            let err = apply(&p, &target).unwrap_err();
+            assert!(
+                matches!(&err, Incompatibility::Precondition(m) if m.contains("needs format version 2")),
+                "{err:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_zero_threshold_leaves_champion_owned_constants_untouched() {
         let parent = linear_hidden_creature(2.0);
@@ -979,16 +1261,7 @@ mod tests {
     fn a_zero_term_weight_beside_a_live_term_is_not_emitted() {
         let root = Node::Split {
             condition: Condition {
-                terms: vec![
-                    Term {
-                        feature: 0,
-                        weight: 0.5,
-                    },
-                    Term {
-                        feature: 1,
-                        weight: 0.0,
-                    },
-                ],
+                terms: vec![Term::input(0, 0.5), Term::input(1, 0.0)],
                 threshold: 0.3,
             },
             left: Box::new(Node::leaf(-0.1)),
@@ -1011,10 +1284,7 @@ mod tests {
     fn an_all_zero_condition_keeps_one_condition_edge() {
         let root = Node::Split {
             condition: Condition {
-                terms: vec![Term {
-                    feature: 0,
-                    weight: 0.0,
-                }],
+                terms: vec![Term::input(0, 0.0)],
                 threshold: 0.0,
             },
             left: Box::new(Node::leaf(-0.1)),

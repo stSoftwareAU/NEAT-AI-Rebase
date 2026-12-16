@@ -277,6 +277,7 @@ fn reconstruct(source: &CreatureExport, index: &Index<'_>, id: &str) -> Result<P
             backend: "creature".into(),
             incumbent_checksum: creature_checksum(source).unwrap_or_default(),
             notes: vec![format!("recovered from grafted structure `{prefix}…`")],
+            quantise: None,
             ..Provenance::default()
         },
     );
@@ -334,10 +335,7 @@ fn read_branch(index: &Index<'_>, uuid: &str, members: &BTreeSet<&str>) -> Resul
                     let feature: usize = feature
                         .parse()
                         .map_err(|_| format!("condition source `{from}` is not an input index"))?;
-                    terms.push(Term {
-                        feature,
-                        weight: s.weight as f32,
-                    });
+                    terms.push(Term::input(feature, s.weight as f32));
                 } else if index.constants.contains(from) {
                     if threshold.replace(-s.weight as f32).is_some() {
                         return Err(format!("`{uuid}` has two condition constants"));
@@ -392,7 +390,7 @@ fn read_branch(index: &Index<'_>, uuid: &str, members: &BTreeSet<&str>) -> Resul
             } else {
                 0.0_f32
             };
-            zero_terms.push((position, Term { feature, weight }));
+            zero_terms.push((position, Term::input(feature, weight)));
         }
         zero_terms.sort_by_key(|(position, _)| *position);
         for (position, term) in zero_terms {
@@ -543,7 +541,7 @@ mod tests {
             condition: Condition {
                 terms: terms
                     .iter()
-                    .map(|&(feature, weight)| Term { feature, weight })
+                    .map(|&(feature, weight)| Term::input(feature, weight))
                     .collect(),
                 threshold,
             },
@@ -593,16 +591,7 @@ mod tests {
     fn a_nested_tree_with_zero_edges_in_every_split_round_trips() {
         let root = Node::Split {
             condition: Condition {
-                terms: vec![
-                    Term {
-                        feature: 0,
-                        weight: 0.5,
-                    },
-                    Term {
-                        feature: 1,
-                        weight: -0.0,
-                    },
-                ],
+                terms: vec![Term::input(0, 0.5), Term::input(1, -0.0)],
                 threshold: 0.0,
             },
             left: Box::new(Node::stump(1, -0.0, -0.1, 0.1)),

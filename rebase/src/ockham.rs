@@ -25,7 +25,7 @@
 //! w_ij` for each outgoing synapse — and then runs core's post-prune cleanup
 //! (Issue #144: `compact_creature`, `PostPrune`) over whatever that left dead.
 //! Before that cleanup, core's exact zero-weight pruning (Issue #150) removes
-//! any zero-weight synapse the edit produced.
+//! any redundant exact-zero synapse the champion already carried.
 //! Dead structure is removed and an orphaned hidden neuron is folded into
 //! constant support rather than downstream biases; if core refuses, the replay
 //! fails closed. Deliberately approximate; the mean is the producer's
@@ -33,7 +33,10 @@
 //!
 //! [`RemovalStrategy::IdentityCollapse`] is exact: a hidden IDENTITY neuron `y`
 //! between `x` and `z` folds as `bias_z += bias_y · b` and `x → z` with weight
-//! `a · b`, merging into a parallel synapse where one exists. It runs the same
+//! `a · b`, merging into a parallel synapse where one exists. Core refuses a
+//! collapse whose bypass would be an exact zero (an underflowing or signed-zero
+//! product) or would cancel a parallel edge to exactly zero (neat-core #909);
+//! Rebase fails closed on that refusal. A completed collapse runs the same
 //! exact zero-weight pruning and core post-prune cleanup afterwards.
 //!
 //! The strategy is part of the enhancement because the two produce different
@@ -374,8 +377,10 @@ pub(crate) fn zero_prune_runs() -> usize {
 /// Finalise a completed structural edit: core's exact zero-weight pruning
 /// (Issue #150), then core's [`CompactMode::PostPrune`] cleanup (Issue #144).
 ///
-/// The edit can leave exact zero-weight synapses behind (a bypass that cancels
-/// against a parallel edge, an underflowed product, a signed zero). Rebase runs
+/// The edit itself never manufactures an exact zero: core refuses an IDENTITY
+/// collapse whose bypass would be zero or would cancel a parallel edge to
+/// zero (neat-core #909), and Rebase fails closed on that. The champion may
+/// still carry redundant exact-zero synapses. Rebase runs
 /// `neat_core::prune_zero_weight_synapses` first, so core alone decides which
 /// zeros are redundant and which a role still needs; no epsilon or rounding is
 /// applied here, and a tiny non-zero weight is kept for the scorer to judge. A
@@ -1245,49 +1250,66 @@ mod tests {
         }
     }
 
-    fn cancelling_parent() -> CreatureExport {
+    /// `x -> y -> z` with a direct `x -> z` of weight `direct`. The bypass
+    /// `0.5 * 2.0 = 1.0` merges into the direct edge, so `direct = -1.0`
+    /// cancels it to exactly zero and `direct = -0.5` leaves `0.5`.
+    fn bypass_parent(direct: f64) -> CreatureExport {
         with_keep(
             vec![neuron("hidden", "y", 0.0, Some("IDENTITY"))],
             vec![
                 synapse("input-0", "y", 0.5),
                 synapse("y", "output-0", 2.0),
-                synapse("input-0", "output-0", -1.0),
+                synapse("input-0", "output-0", direct),
             ],
         )
     }
 
-    #[test]
-    fn exact_cancellation_leaves_no_zero_edge() {
-        let parent = cancelling_parent();
-        let out = applied(&collapse_y(), &parent);
-        no_zero_edges(&out);
-        assert!(
-            !out.synapses
-                .iter()
-                .any(|s| s.from_uuid == "input-0" && s.to_uuid == "output-0")
-        );
-        assert_eq!(out.synapses.len(), 2);
-        assert_matches_at(&out, |x| x);
+    fn cancelling_parent() -> CreatureExport {
+        bypass_parent(-1.0)
+    }
+
+    /// Core (neat-core #909) refuses a collapse that would leave an exact-zero
+    /// edge; Rebase fails closed with that message and leaves the parent as it was.
+    fn assert_refused_unchanged(parent: &CreatureExport, expected: &str) {
+        let saved = parent.clone();
+        assert_eq!(refusal(&collapse_y(), parent), expected);
+        assert_eq!(*parent, saved);
     }
 
     #[test]
-    fn negative_zero_incoming_edge_emits_no_bypass() {
+    fn exact_cancellation_is_refused() {
+        assert_refused_unchanged(
+            &cancelling_parent(),
+            "candidate failed validation: bypass would cancel input-0 -> output-0 to an exact-zero weight",
+        );
+    }
+
+    #[test]
+    fn a_non_cancelling_bypass_applies_and_leaves_no_zero_edge() {
+        // The control for the refusal above: only the probed weight differs.
+        let parent = bypass_parent(-0.5);
+        let out = applied(&collapse_y(), &parent);
+        no_zero_edges(&out);
+        assert_eq!(weight_of(&out, "input-0", "output-0"), 0.5);
+        assert_eq!(out.synapses.len(), 3);
+        // x * 0.5 (merged edge) + x * 1.0 (h_keep).
+        assert_matches_at(&out, |x| 1.5 * x);
+    }
+
+    #[test]
+    fn negative_zero_incoming_edge_is_refused() {
         let parent = with_keep(
             vec![neuron("hidden", "y", 0.0, Some("IDENTITY"))],
             vec![synapse("input-0", "y", -0.0), synapse("y", "output-0", 2.0)],
         );
-        let out = applied(&collapse_y(), &parent);
-        no_zero_edges(&out);
-        assert!(
-            !out.synapses
-                .iter()
-                .any(|s| s.from_uuid == "input-0" && s.to_uuid == "output-0")
+        assert_refused_unchanged(
+            &parent,
+            "candidate failed validation: bypass would create an exact-zero edge input-0 -> output-0",
         );
-        assert_matches_at(&out, |x| x);
     }
 
     #[test]
-    fn underflowing_product_emits_no_zero_edge() {
+    fn underflowing_product_is_refused() {
         let parent = with_keep(
             vec![neuron("hidden", "y", 0.0, Some("IDENTITY"))],
             vec![
@@ -1295,12 +1317,9 @@ mod tests {
                 synapse("y", "output-0", 1e-200),
             ],
         );
-        let out = applied(&collapse_y(), &parent);
-        no_zero_edges(&out);
-        assert!(
-            !out.synapses
-                .iter()
-                .any(|s| s.from_uuid == "input-0" && s.to_uuid == "output-0")
+        assert_refused_unchanged(
+            &parent,
+            "candidate failed validation: bypass would create an exact-zero edge input-0 -> output-0",
         );
     }
 
@@ -1319,7 +1338,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_feeder_cascades_through_core_cleanup() {
+    fn a_cancelled_feeder_bypass_is_refused() {
         let parent = with_keep(
             vec![
                 neuron("hidden", "y", 0.0, Some("IDENTITY")),
@@ -1332,17 +1351,16 @@ mod tests {
                 synapse("f", "output-0", -1.0),
             ],
         );
-        let (out, removed) = applied_with_removed(&collapse_y(), &parent);
-        no_zero_edges(&out);
-        assert!(!out.neurons.iter().any(|n| n.uuid == "f"));
-        assert!(removed.contains(&"y".to_string()));
-        assert!(removed.contains(&"f".to_string()), "{removed:?}");
-        assert_matches_at(&out, |x| x);
+        assert_refused_unchanged(
+            &parent,
+            "candidate failed validation: bypass would cancel f -> output-0 to an exact-zero weight",
+        );
     }
 
     #[test]
-    fn a_required_zero_is_preserved() {
-        // The output's only inbound edge cancels; core keeps one zero inbound.
+    fn a_cancelling_bypass_into_a_required_zero_is_refused() {
+        // The output's only inbound edge would cancel; core refuses the
+        // collapse rather than keeping a zero inbound edge.
         let parent = creature(
             1,
             1,
@@ -1356,10 +1374,10 @@ mod tests {
                 synapse("input-0", "output-0", -1.0),
             ],
         );
-        let out = applied(&collapse_y(), &parent);
-        assert_eq!(out.synapses.len(), 1);
-        assert_eq!(weight_of(&out, "input-0", "output-0"), 0.0);
-        assert_matches_at(&out, |_| 0.0);
+        assert_refused_unchanged(
+            &parent,
+            "candidate failed validation: bypass would cancel input-0 -> output-0 to an exact-zero weight",
+        );
     }
 
     #[test]
@@ -1378,12 +1396,25 @@ mod tests {
 
     #[test]
     fn repeated_application_is_byte_identical_and_already_pruned() {
-        let parent = cancelling_parent();
+        // `input-1 -> h_keep` is an exact zero the champion already carries,
+        // beside the live `input-0 -> h_keep`, so core's prune treats it as
+        // redundant.
+        let base = bypass_parent(-0.5);
+        let mut synapses = base.synapses.clone();
+        synapses.push(synapse("input-1", "h_keep", 0.0));
+        let parent = creature(2, 1, base.neurons.clone(), synapses);
         let first = applied(&collapse_y(), &parent);
         let second = applied(&collapse_y(), &parent);
         assert_eq!(
             creature_to_json(&first).unwrap(),
             creature_to_json(&second).unwrap()
+        );
+        no_zero_edges(&first);
+        assert!(
+            !first
+                .synapses
+                .iter()
+                .any(|s| s.from_uuid == "input-1" && s.to_uuid == "h_keep")
         );
         let pruned = neat_core::prune_zero_weight_synapses(&first);
         assert_eq!(pruned.removed_zero_synapses, 0);
@@ -1391,14 +1422,15 @@ mod tests {
 
     // ---- Issue #150: pruning work is once per completed edit ----
 
-    /// `k` inputs, each feeding `y` (0.5) and the output directly (-1.0), with
-    /// `y -> output-0` (2.0). Collapsing `y` cancels all `k` bypasses at once.
-    fn wide_cancelling_parent(k: usize) -> CreatureExport {
+    /// `k` inputs, each feeding `y` (0.5) and the output directly (-0.5), with
+    /// `y -> output-0` (2.0). Collapsing `y` merges all `k` bypasses (1.0) into
+    /// the direct edges at once, leaving 0.5 on each.
+    fn wide_merging_parent(k: usize) -> CreatureExport {
         let mut edges = vec![synapse("y", "output-0", 2.0)];
         for i in 0..k {
             let input = format!("input-{i}");
             edges.push(synapse(&input, "y", 0.5));
-            edges.push(synapse(&input, "output-0", -1.0));
+            edges.push(synapse(&input, "output-0", -0.5));
         }
         edges.push(synapse("input-0", "h_keep", 1.0));
         edges.push(synapse("h_keep", "output-0", 1.0));
@@ -1417,7 +1449,7 @@ mod tests {
     #[test]
     fn zero_pruning_runs_once_per_edit_whatever_the_edge_count() {
         for k in [1_usize, 16, 256] {
-            let parent = wide_cancelling_parent(k);
+            let parent = wide_merging_parent(k);
             assert_eq!(parent.synapses.len(), 2 * k + 3);
             let before = zero_prune_runs();
             let out = applied(&collapse_y(), &parent);
@@ -1427,7 +1459,8 @@ mod tests {
                 "k={k}: one completed edit must run the zero prune exactly once"
             );
             no_zero_edges(&out);
-            assert_eq!(out.synapses.len(), 2, "k={k}: every bypass cancelled");
+            // k merged input -> output edges plus the two h_keep edges.
+            assert_eq!(out.synapses.len(), k + 2, "k={k}: every bypass merged");
         }
     }
 

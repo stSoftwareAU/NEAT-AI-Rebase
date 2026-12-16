@@ -137,8 +137,10 @@ to reproduce it.
 
 Both strategies first run NEAT-AI-core's exact zero-weight pruning
 (`prune_zero_weight_synapses`, Issue #150) once over the edited creature, so
-cancellation or underflow residue is not emitted as a zero-weight synapse. The
-pruning covers the whole edited creature, including a redundant zero the
+a redundant zero-weight synapse is not emitted. An `identityCollapse` whose
+bypass would be an exact zero (underflow or a signed zero), or would cancel a
+parallel edge to exactly zero, is refused by core (neat-core #909) and fails
+closed in Rebase. The pruning covers the whole edited creature, including a redundant zero the
 champion already carried. Core
 decides what is zero; a tiny non-zero weight is kept, and a zero a role still
 needs is kept. A non-finite weight fails closed. They then clean up whatever
