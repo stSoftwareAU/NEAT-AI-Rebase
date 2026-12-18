@@ -139,8 +139,11 @@ the scorer's directory mode against its `--cohort` mode on Rebase cohorts; and
 `rebase_experiment` and `union_experiment` are the overnight harnesses — the first asks whether
 rebasing a Forests creature's discoveries onto the concurrently-evolved champion
 beats publishing that creature, the second grafts every scorer-verified
-discovery the fittest creature is missing back onto it. Each carries its own
-usage in the file header.
+discovery the fittest creature is missing back onto it. The synthetic
+`rank_bench` example, separate from those five, times candidate ranking and
+verdict construction on generated cohorts (Issue #165); results are in
+[`docs/candidate-ranking-benchmark.md`](docs/candidate-ranking-benchmark.md).
+Each carries its own usage in the file header.
 
 The replayable ledger study completed three independent real-data discovery runs.
 Its fixed-sample/two-peer policy lost target-confirmed wins and was removed under
@@ -446,6 +449,7 @@ rather than on a variance estimate.
 | [`docs/integration.md`](docs/integration.md) | the producer checklist, with worked Forest and Ockham examples |
 | [`docs/ledger-experiment.md`](docs/ledger-experiment.md) | completed paired study, removal decision, evidence and archived reproduction |
 | [`docs/cohort-scoring-experiment.md`](docs/cohort-scoring-experiment.md) | directory versus `--cohort` scoring benchmark, retained decision and reproduction |
+| [`docs/candidate-ranking-benchmark.md`](docs/candidate-ranking-benchmark.md) | candidate ranking benchmark, differential tests and the keep-current decision |
 
 ## Relationship to other projects
 
