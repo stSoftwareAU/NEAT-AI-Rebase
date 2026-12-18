@@ -159,13 +159,27 @@ median over the `judge/production` median.
   candidates (0.62-0.71x). It is mixed at 64 and 512: faster with continuous
   scores, slower with three tied levels.
 - Its clear win is the sort's scratch memory: about 8 bytes per candidate
-  instead of 184 (32 KiB against 736 KiB at 4096). That saving is under 0.5%
-  of the resident cohort at that size, because each `Candidate` carries a whole
-  creature.
-- The `verdict/*` gap at 64 (about 100 µs legacy against about 37 µs indexed
-  median) is larger than the whole ranking cost (about 3-6 µs), and the minima
-  agree (34.6 against 33.2 µs; 34.7 against 33.6 µs). It is host or allocator
-  noise, not the ranking.
+  instead of 184 (32 KiB against 736 KiB at 4096). The benchmark does not
+  measure the rest of a candidate's footprint, and each candidate also carries
+  a whole creature, so no share of total memory is claimed.
+- The `verdict/*` median ratio at 64 (0.32 and 0.37) is not a ranking result.
+  The gap (about 100 µs legacy against about 37 µs indexed median) is far
+  larger than the whole ranking cost (about 3-6 µs), and it reproduced in both
+  runs, so it is not one-off host noise. It is an arm-order artefact. The
+  alternation in `main.rs` is per repeat: even repeats run `rank/*` first and
+  then `verdict/legacy` straight after the `rank/*` batches free their cloned
+  batches, and odd repeats run the arms in reverse, so `verdict/legacy` runs
+  second. Per-repeat legacy / indexed ns per op at size 64:
+
+  | Run | Even repeats (`verdict/legacy` first) | Odd repeats (`verdict/legacy` second) |
+  | --- | --- | --- |
+  | 1 (seed 165) | 128306/36786, 138335/33751, 111490/42464, 112225/33150 | 42248/42654, 34586/35541, 38090/34100 |
+  | 2 (seed 683, ties 3) | 132901/37137, 130819/43130, 101953/33577, 117081/33764 | 34671/43077, 44503/38173, 49142/51970 |
+
+  The slow legacy samples occur only when that arm runs first after the rank
+  batches. In the odd repeats, where the two arms hold the other order, they
+  agree within each run's spread (odd-repeat medians, legacy against indexed:
+  38.1 against 35.5 µs in run 1; 44.5 against 43.1 µs in run 2).
 
 No reproducible benefit on representative workloads, so per the issue the
 existing implementation stays.
