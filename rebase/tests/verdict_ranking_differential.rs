@@ -13,12 +13,12 @@ use std::path::Path;
 
 use neat_ai_rebase::engine::{BASELINE_LABEL, RebaseOutcome};
 use neat_ai_rebase::scorer::{
-    DirectoryScorer, ScoreResult, ScorerError, ScorerMode, ScriptedScorer, Verdict, judge,
-    judge_cohort,
+    DirectoryScorer, ScoreResult, ScoredCandidate, ScorerError, ScorerMode, ScriptedScorer,
+    Verdict, judge, judge_cohort,
 };
 use ranking::{
-    build_verdict_ranked, indexed_rank, legacy_rank, scripted_for, synthetic_outcome,
-    synthetic_results,
+    build_verdict_ranked, indexed_rank, judge_cohort_ranked, legacy_rank, scripted_for,
+    synthetic_outcome, synthetic_results,
 };
 
 type Results = BTreeMap<String, ScoreResult>;
@@ -51,6 +51,20 @@ fn assert_identical(a: &Verdict, b: &Verdict) {
         other => panic!("winner mismatch: {other:?}"),
     }
     assert_eq!(a.verification, b.verification);
+    match (&a.verification, &b.verification) {
+        (None, None) => {}
+        (Some(x), Some(y)) => {
+            assert_eq!(x.label, y.label);
+            assert_eq!(x.confirmed, y.confirmed);
+            assert_eq!(x.mode, y.mode);
+            assert_eq!(x.delta.to_bits(), y.delta.to_bits());
+            assert_eq!(x.baseline.score.to_bits(), y.baseline.score.to_bits());
+            assert_eq!(x.baseline.error.to_bits(), y.baseline.error.to_bits());
+            assert_eq!(x.result.score.to_bits(), y.result.score.to_bits());
+            assert_eq!(x.result.error.to_bits(), y.result.error.to_bits());
+        }
+        other => panic!("verification mismatch: {other:?}"),
+    }
 }
 
 fn assert_candidates_identical(a: &Verdict, b: &Verdict) {
@@ -285,50 +299,100 @@ impl DirectoryScorer for ModeAware {
     }
 }
 
-#[test]
-fn provisional_cohort_winner_rejected_on_verification() {
+/// Production `judge_cohort`, then the pre-change copy with the legacy and
+/// indexed rankings, each in its own temp dirs; all three must be identical.
+fn cohort_arms(full: ScriptedScorer) -> Verdict {
     let outcome = outcome_with(&["p", "x", "q"]);
     let cohort_results = results_for(0.5, &[("p", 0.6), ("x", 0.9), ("q", 0.7)]);
     let scorer = ModeAware {
         cohort: scripted_for(&cohort_results),
-        full: ScriptedScorer::flat(0.5).with("x", 0.5),
+        full,
     };
-    let tmp = tempfile::tempdir().unwrap();
-    let v = judge_cohort(
-        &scorer,
-        &outcome,
-        tmp.path(),
-        &tmp.path().join("staging"),
-        &tmp.path().join("verify"),
-        1e-9,
-    )
+    let dirs = |t: &tempfile::TempDir| (t.path().join("staging"), t.path().join("verify"));
+
+    let t = tempfile::tempdir().unwrap();
+    let (staging, verify) = dirs(&t);
+    let production = judge_cohort(&scorer, &outcome, t.path(), &staging, &verify, 1e-9).unwrap();
+
+    let t = tempfile::tempdir().unwrap();
+    let (staging, verify) = dirs(&t);
+    let legacy = judge_cohort_ranked(&scorer, &outcome, t.path(), &staging, &verify, 1e-9, |v| {
+        legacy_rank(v)
+    })
     .unwrap();
+
+    let t = tempfile::tempdir().unwrap();
+    let (staging, verify) = dirs(&t);
+    let indexed = judge_cohort_ranked(&scorer, &outcome, t.path(), &staging, &verify, 1e-9, |v| {
+        indexed_rank(v)
+    })
+    .unwrap();
+
+    assert_identical(&production, &legacy);
+    assert_identical(&legacy, &indexed);
+    assert_eq!(production.mode, "cohort");
+    assert_eq!(labels(&production), ["x", "q", "p"]);
+    production
+}
+
+#[test]
+fn provisional_cohort_winner_rejected_on_verification() {
+    // The full pass scores x level with the champion: delta 0.5 - 0.5 = 0.
+    let v = cohort_arms(ScriptedScorer::flat(0.5).with("x", 0.5));
     assert!(v.winner.is_none());
     let ver = v.verification.as_ref().expect("verification recorded");
     assert_eq!(ver.label, "x");
     assert!(!ver.confirmed);
-    assert_eq!(labels(&v), ["x", "q", "p"]);
+    assert_eq!(ver.delta.to_bits(), 0x0000_0000_0000_0000);
+}
 
-    // The cohort pass the verification step consumed, rebuilt by each arm.
-    let sc = scripted_for(&cohort_results);
-    let build = |rank: fn(&mut Vec<_>)| {
-        build_verdict_ranked(
-            &sc,
-            &outcome,
-            &cohort_results,
-            1e-9,
-            ScorerMode::Cohort,
-            rank,
-        )
-        .unwrap()
+#[test]
+fn provisional_cohort_winner_confirmed_on_verification() {
+    // The full pass scores x at 0.75 against 0.5: delta 0.25 = 0x3FD0...0.
+    let v = cohort_arms(ScriptedScorer::flat(0.5).with("x", 0.75));
+    assert_eq!(v.winner.as_ref().expect("winner kept").label, "x");
+    let ver = v.verification.as_ref().expect("verification recorded");
+    assert_eq!(ver.label, "x");
+    assert!(ver.confirmed);
+    assert_eq!(ver.delta.to_bits(), 0x3FD0_0000_0000_0000);
+}
+
+#[test]
+fn indexed_rank_breaks_full_ties_by_original_position() {
+    let mk = |checksum: &str, label: &str, delta: f64| ScoredCandidate {
+        label: label.into(),
+        checksum: checksum.into(),
+        applied_ids: vec![],
+        result: ScoreResult {
+            score: 0.5 + delta,
+            error: 0.5 - delta,
+            complexity_penalty: 0.0,
+            record_count: 1,
+            sample_rate: None,
+            gpu_backend: None,
+            cost_name: None,
+            time_taken: 0.0,
+        },
+        delta,
     };
-    let legacy = build(|v| legacy_rank(v));
-    let indexed = build(|v| indexed_rank(v));
-    assert_identical(&legacy, &indexed);
-    assert_eq!(legacy.mode, "cohort");
-    assert_eq!(legacy.winner.as_ref().unwrap().label, "x");
-    assert_candidates_identical(&legacy, &v);
-    assert_eq!(labels(&legacy), labels(&v));
+    // c1, c3, c5 tie on delta and label; c2, c4 tie on both too.
+    let input = vec![
+        mk("c0", "a", 0.25),
+        mk("c1", "t", 0.5),
+        mk("c2", "u", 0.25),
+        mk("c3", "t", 0.5),
+        mk("c4", "u", 0.25),
+        mk("c5", "t", 0.5),
+        mk("c6", "z", 0.75),
+    ];
+    let expected = ["c6", "c1", "c3", "c5", "c0", "c2", "c4"];
+    let mut legacy = input.clone();
+    legacy_rank(&mut legacy);
+    let mut indexed = input;
+    indexed_rank(&mut indexed);
+    let sums = |v: &[ScoredCandidate]| v.iter().map(|c| c.checksum.clone()).collect::<Vec<_>>();
+    assert_eq!(sums(&legacy), expected);
+    assert_eq!(sums(&indexed), expected);
 }
 
 #[test]

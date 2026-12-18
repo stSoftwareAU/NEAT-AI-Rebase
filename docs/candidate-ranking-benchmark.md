@@ -37,8 +37,9 @@ is 184 bytes on the benchmark host.
 ## Equivalence
 
 `rebase/tests/verdict_ranking_differential.rs` runs in CI. It compares
-production `judge`/`judge_cohort`, the verbatim pre-change copy (`legacy_rank`
-inside `build_verdict_ranked`) and `indexed_rank` on identical fixed scorer
+production `judge`/`judge_cohort`, the verbatim pre-change copies
+(`legacy_rank` inside `build_verdict_ranked`, and `judge_cohort_ranked` for the
+verification path) and `indexed_rank` on identical fixed scorer
 outputs (the `scripted` backend; this path has no worker count). It requires
 equal `Verdict`, equal serialised JSON and equal f64 bit patterns.
 
@@ -51,7 +52,9 @@ equal `Verdict`, equal serialised JSON and equal f64 bit patterns.
 | `threshold_equality_is_not_a_win_but_just_below_is` | `delta == min_improvement` |
 | `missing_baseline_result_is_an_error_in_every_arm` | missing baseline |
 | `missing_candidate_result_names_the_first_in_cohort_order` | missing candidate |
-| `provisional_cohort_winner_rejected_on_verification` | provisional winner withdrawn by `judge_cohort` |
+| `provisional_cohort_winner_rejected_on_verification` | production `judge_cohort` against the pre-change copy (`judge_cohort_ranked`) with legacy and indexed ranking: complete verdicts including the verification (label, confirmed, delta, baseline and result bits) are identical; winner withdrawn, delta 0 |
+| `provisional_cohort_winner_confirmed_on_verification` | the same three arms when the full pass confirms: winner kept, delta 0.25 |
+| `indexed_rank_breaks_full_ties_by_original_position` | entries tied on both delta and label keep their original order under `legacy_rank` and `indexed_rank` |
 | `seeded_sweep_all_arms_agree` | seeds 0-19, sizes 0, 1, 2, 3, 8, 9, 64, 257, no ties and 2 or 7 tied levels (production only for sizes up to 64) |
 
 ## Method
@@ -174,6 +177,9 @@ cargo run --release --example rank_bench -- --sizes 8,64,512,4096 --repeats 7 --
 cargo run --release --example rank_bench -- --sizes 8,64,512,4096 --repeats 7 --seed 683 --ties 3 < /dev/null
 cargo test -p neat-ai-rebase -q --test verdict_ranking_differential
 ```
+
+`./quality.sh` runs the whole existing suite (`cargo test --workspace
+--all-features -q`), which includes the differential test.
 
 ## Revisit when
 

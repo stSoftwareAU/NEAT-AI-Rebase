@@ -7,12 +7,14 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use neat_ai_rebase::creature::creature_checksum;
+use neat_ai_rebase::creature::{creature_checksum, sha256_hex};
 use neat_ai_rebase::engine::{BASELINE_LABEL, Candidate, RebaseOutcome};
 use neat_ai_rebase::fixtures::linear_hidden_creature;
 use neat_ai_rebase::scorer::{
-    DirectoryScorer, ScoreResult, ScoredCandidate, ScorerError, ScorerMode, ScriptedScorer, Verdict,
+    DirectoryScorer, PairedVerification, ScoreResult, ScoredCandidate, ScorerError, ScorerMode,
+    ScriptedScorer, Verdict, stage,
 };
 
 /// The production comparator: best delta first, ties by label ascending.
@@ -98,14 +100,86 @@ pub fn build_verdict_ranked<R: FnOnce(&mut Vec<ScoredCandidate>)>(
     })
 }
 
+/// Verbatim pre-change copy of `judge_cohort` with the ranking injected: the
+/// cohort verdict comes from `build_verdict_ranked(.., ScorerMode::Cohort, rank)`.
+#[allow(dead_code)] // Used by the differential test only.
+pub fn judge_cohort_ranked<R: FnOnce(&mut Vec<ScoredCandidate>)>(
+    scorer: &dyn DirectoryScorer,
+    outcome: &RebaseOutcome,
+    training_dir: &Path,
+    staging_dir: &Path,
+    verify_dir: &Path,
+    min_improvement: f64,
+    rank: R,
+) -> Result<Verdict, ScorerError> {
+    let io = |dir: &Path, e: std::io::Error| ScorerError::Io(format!("{}: {e}", dir.display()));
+    std::fs::create_dir_all(staging_dir).map_err(|e| io(staging_dir, e))?;
+    stage(outcome, staging_dir)?;
+
+    let mode = ScorerMode::Cohort;
+    let results = scorer.score_directory(staging_dir, training_dir, mode)?;
+    let mut verdict = build_verdict_ranked(scorer, outcome, &results, min_improvement, mode, rank)?;
+    let Some(winner) = verdict.winner.clone() else {
+        return Ok(verdict);
+    };
+
+    std::fs::create_dir_all(verify_dir).map_err(|e| io(verify_dir, e))?;
+    for entry in std::fs::read_dir(verify_dir).map_err(|e| io(verify_dir, e))? {
+        let path = entry.map_err(|e| io(verify_dir, e))?.path();
+        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
+            std::fs::remove_file(&path).map_err(|e| io(&path, e))?;
+        }
+    }
+    for label in [BASELINE_LABEL, winner.label.as_str()] {
+        let name = format!("{label}.json");
+        let to = verify_dir.join(&name);
+        std::fs::copy(staging_dir.join(&name), &to).map_err(|e| io(&to, e))?;
+    }
+    let copied = verify_dir.join(format!("{BASELINE_LABEL}.json"));
+    let bytes = std::fs::read(&copied).map_err(|e| io(&copied, e))?;
+    let observed = sha256_hex(&bytes);
+    if observed != outcome.champion_checksum {
+        return Err(ScorerError::BaselineDrift {
+            expected: outcome.champion_checksum.clone(),
+            observed,
+        });
+    }
+
+    let paired = scorer.score_directory(verify_dir, training_dir, ScorerMode::Full)?;
+    let baseline = paired
+        .get(BASELINE_LABEL)
+        .ok_or(ScorerError::MissingBaseline)?
+        .clone();
+    let result = paired
+        .get(&winner.label)
+        .ok_or_else(|| ScorerError::MissingCandidate(winner.label.clone()))?
+        .clone();
+    let delta = result.score - baseline.score;
+    let confirmed = delta > min_improvement;
+    verdict.verification = Some(PairedVerification {
+        label: winner.label,
+        baseline,
+        result,
+        delta,
+        confirmed,
+        mode: ScorerMode::Full.label().to_string(),
+    });
+    if !confirmed {
+        verdict.winner = None;
+    }
+    Ok(verdict)
+}
+
 /// Tiny deterministic splitmix64 generator.
 pub struct SplitMix64(u64);
 
 impl SplitMix64 {
+    /// A generator starting from `seed`.
     pub fn new(seed: u64) -> Self {
         Self(seed)
     }
 
+    /// The next 64 random bits.
     pub fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
