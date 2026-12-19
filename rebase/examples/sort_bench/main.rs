@@ -11,8 +11,8 @@
 //! times the pre-change sorter (`sort/legacy`, kept in `legacy.rs`) against
 //! the production sorter (`sort/core`, whichever implementation
 //! `neat_ai_rebase::creature::sort_synapses_canonically` currently is), with
-//! the clone outside the timed region and index construction inside both. The
-//! enclosing workload is `replay/production`: one complete `ockham::apply`
+//! the clone outside the timed region and index construction inside both.
+//! One replay is `replay/production`: one complete `ockham::apply`
 //! (mean-ablation removal of a hidden neuron, core cleanup, the production
 //! sort and `validate_creature`) on the same creature. `--max-replay` caps the
 //! creature size the replays are run at.

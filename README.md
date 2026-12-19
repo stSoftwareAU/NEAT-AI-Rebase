@@ -145,8 +145,9 @@ verdict construction on generated cohorts (Issue #165); results are in
 [`docs/candidate-ranking-benchmark.md`](docs/candidate-ranking-benchmark.md).
 The `sort_bench` example does the same for the canonical synapse sorter, which now
 forwards to NEAT-AI-core's (Issue #164): it times the pre-change sorter against
-the production one, and the enclosing `ockham::apply` replay, on synthetic
-creatures up to 100,000 synapses; results are in
+the production one, one `ockham::apply` replay, and the complete
+`engine::rebase_with_sorter` replay with each sorter, on synthetic creatures
+up to 100,000 synapses; results are in
 [`docs/canonical-sort-benchmark.md`](docs/canonical-sort-benchmark.md).
 Each carries its own usage in the file header.
 

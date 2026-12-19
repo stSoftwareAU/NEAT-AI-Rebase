@@ -17,7 +17,16 @@ representative workload:
 - the enclosing replay (`ockham::apply`) allocates slightly less and is no
   slower; where the input is shuffled it is about 1.6x to 2.1x faster. Where
   the synapse list is already sorted or nearly so, the core sorter is only 2 to
-  6% of a replay and the replay difference is within host noise.
+  6% of a replay and the replay difference is within host noise;
+- the complete engine replay (`engine::rebase_with_sorter`, three removals,
+  including champion validation, singles, prefixes and cohort checksums) with
+  the core sorter allocates 0.07% to 1.6% fewer times and 3.1% to 4.0% fewer
+  bytes with the same peak, and its median time ratio against the legacy
+  sorter is 0.58 to 1.14 (core faster in 15 of 24 run-and-cell medians). That
+  spread is host noise, not a measured speed-up or slowdown: the engine's own
+  sorts see the replay's near-canonical output, where the sorter is a small
+  share of the work. The engine arms show no regression that the noise does
+  not cover.
 
 Core's key is cached per synapse (`sort_by_cached_key`), so each endpoint is
 resolved once. The pre-change `sort_by_key` resolved the two endpoint names
@@ -91,7 +100,25 @@ touches only the sorter, its doc comment and the imports it no longer needs
 | --- | --- |
 | `sort/legacy` | the pre-change sorter from `legacy.rs`; the same code in both states, so it is the control for host variation |
 | `sort/core` | whatever `neat_ai_rebase::creature::sort_synapses_canonically` is in that state: the pre-change body before, core's sorter after |
-| `replay/production` | enclosing workload: one `ockham::apply` (mean-ablation removal of a hidden neuron, core cleanup, the production sort, `validate_creature`) on the same creature |
+| `replay/production` | one `ockham::apply` (mean-ablation removal of a hidden neuron, core cleanup, the production sort, `validate_creature`) on the same creature |
+| `rebase/legacy` | the enclosing workload: one complete `engine::rebase_with_sorter` run (champion validation, baseline, singles, cumulative prefixes, cohort checksums) over three Ockham removals, with `legacy_sort_synapses_canonically` |
+| `rebase/core` | the same engine run with `sort_synapses_canonically` |
+
+The two `rebase/*` arms compare the old and the new sorter in one binary, so
+they need no checkout of the old `creature.rs`, unlike the `sort/core`
+before/after, which does. The engine requires a canonical champion, so its
+request is built on a canonically sorted clone of the synthetic creature
+(sorted outside the timed region): the order variants change what the `sort/*`
+arms see, not the engine arms' champion. Once per size and order, outside the
+timed region, the benchmark asserts that both arms return equal
+`RebaseOutcome`s and that the cohort holds more than the baseline.
+
+The engine arms were measured in two runs of the same command on the final
+tree (the `sort/*` and `replay/production` arms in those runs agree with the
+tables below within noise, so only the engine arms are reported from them). Load
+average read with `cat /proc/loadavg` before each run: 0.92 0.96 0.73 (run 1)
+and 1.30 1.14 0.96 (run 2), on the same 7 vCPU aarch64 host and rustc 1.99.1.
+Run 1 took 648 s and run 2 734 s.
 
 Synthetic creatures (`synthetic_creature` in `legacy.rs`; seeded xorshift, no
 `rand`) have inputs, hidden neurons and trailing outputs and unique synapse
@@ -99,10 +126,11 @@ triples. Orders: `sorted`; `appended` (sorted base with about 7% unsorted tail,
 as a graft or prune leaves it); `random` (seeded shuffle). The clone is made
 outside the timed region; index construction is inside both sorts. Arm order
 alternates by repeat. Allocations and peak bytes come from the example's
-counting global allocator. Replay was run at every size, including 100,000
-synapses (about 0.3 s each). Timings are indicative only: they were taken on a
-shared, parallel host (load average about 6 on 7 vCPUs when started), and
-nothing gates CI on them.
+counting global allocator. Replay and the engine arms were run at every size,
+including 100,000 synapses (about 0.3 s per `ockham::apply`, 7 to 20 s per
+engine call). Timings are indicative only: the four before/after runs were taken
+on a shared, parallel host (load average about 6 on 7 vCPUs when started), the
+engine runs at a load average of about 1, and nothing gates CI on them.
 
 Host and toolchain:
 
@@ -196,6 +224,38 @@ runs.
 | 100000 | random | 494,714.7 (446,616.1–538,755.7) | 532,958.2 (472,859.3–595,561.9) | 303,249.2 (209,224.2–379,258.8) | 253,245.1 (229,006.3–310,498.2) | 818915 → 818086 | 97185478 → 92362967 | 29529229 → 29529229 |
 | 100000 | sorted | 374,657.8 (319,102.7–430,471.5) | 359,927.7 (309,706.8–421,837.5) | 295,471.5 (259,461.5–328,465.7) | 321,526.2 (294,455.0–339,903.3) | 818915 → 818086 | 97185478 → 92362967 | 29529229 → 29529229 |
 
+### Complete engine replay (`engine::rebase_with_sorter`, three removals)
+
+One call is the whole engine run on a canonical champion: champion
+validation, the baseline, three single removals (mean ablation of `h1`,
+identity collapse of `h2`, mean ablation of `h3`), the cumulative prefixes and
+the checksumming of the cohort. `rebase/legacy` passes
+`legacy_sort_synapses_canonically`, `rebase/core` passes
+`sort_synapses_canonically`; both ran in the same binary, in alternating order
+by repeat. The champion is the synthetic creature sorted canonically outside
+the timed region, so the `Order` column only changes the `sort/*` arms above:
+every engine arm starts from the same canonical champion. Once per size and
+order, outside the timed region, the two `RebaseOutcome`s were asserted equal
+and the cohort held more than the baseline. Median microseconds per call with
+min-max over 7 repeats in brackets, both runs; allocations, bytes and peak are
+per call and identical across runs (legacy → core). The last two columns are
+the `rebase/core` over `rebase/legacy` median ratio for each run.
+
+| Size | Order | legacy run 1 | legacy run 2 | core run 1 | core run 2 | Allocs/call legacy→core | Bytes/call legacy→core | Peak bytes legacy→core | Ratio run 1 | Ratio run 2 |
+| ---: | --- | ---: | ---: | ---: | ---: | --- | --- | --- | ---: | ---: |
+| 100 | sorted | 846.5 (841.4–859.4) | 1,397.1 (1,107.4–1,551.6) | 815.0 (811.1–818.1) | 1,249.6 (1,159.9–1,360.1) | 10274 → 10115 | 1046072 → 1013150 | 130164 → 130164 | 0.963 | 0.894 |
+| 100 | appended | 947.5 (843.2–1,255.8) | 1,215.9 (1,028.2–1,492.4) | 1,016.5 (809.5–1,138.3) | 1,384.2 (1,157.7–1,554.0) | 10274 → 10115 | 1046072 → 1013150 | 130164 → 130164 | 1.073 | 1.138 |
+| 100 | random | 976.2 (853.7–1,182.3) | 1,314.7 (1,152.8–1,673.8) | 1,047.1 (810.9–1,348.9) | 1,390.6 (1,218.9–1,700.8) | 10274 → 10115 | 1046072 → 1013150 | 130164 → 130164 | 1.073 | 1.058 |
+| 1000 | sorted | 11,366.6 (10,360.8–12,474.0) | 13,086.3 (12,577.8–13,738.5) | 11,355.2 (9,775.1–11,939.4) | 13,268.2 (11,995.2–14,895.1) | 80665 → 80188 | 10212210 → 9854460 | 1123236 → 1123236 | 0.999 | 1.014 |
+| 1000 | appended | 11,556.2 (9,455.9–12,255.1) | 15,127.1 (13,037.6–15,242.7) | 10,090.6 (8,501.6–11,695.0) | 13,469.4 (12,702.5–14,047.4) | 80665 → 80188 | 10212210 → 9854460 | 1123236 → 1123236 | 0.873 | 0.890 |
+| 1000 | random | 9,303.1 (8,726.8–11,731.3) | 13,644.0 (12,203.0–15,344.0) | 8,774.0 (8,283.0–12,347.0) | 12,710.6 (11,356.0–14,419.9) | 80665 → 80188 | 10212210 → 9854460 | 1123236 → 1123236 | 0.943 | 0.932 |
+| 10000 | sorted | 220,725.4 (214,127.4–227,803.1) | 248,802.2 (172,074.4–263,036.4) | 205,086.1 (199,498.1–212,962.6) | 240,796.4 (169,313.7–264,329.8) | 727242 → 725673 | 89890839 → 86280113 | 10578853 → 10578853 | 0.929 | 0.968 |
+| 10000 | appended | 211,400.6 (197,779.0–235,022.5) | 237,777.0 (174,921.1–264,667.6) | 210,612.3 (167,434.9–223,338.7) | 244,086.2 (173,240.6–256,371.1) | 727242 → 725673 | 89890839 → 86280113 | 10578853 → 10578853 | 0.996 | 1.027 |
+| 10000 | random | 206,438.4 (172,913.9–226,500.7) | 255,165.1 (242,787.6–262,693.6) | 209,548.3 (164,559.9–225,836.0) | 249,532.5 (232,992.9–260,977.0) | 727242 → 725673 | 89890839 → 86280113 | 10578853 → 10578853 | 1.015 | 0.978 |
+| 100000 | sorted | 15,518,771.2 (7,399,568.3–15,820,819.6) | 11,318,623.5 (7,941,213.6–19,328,379.4) | 14,821,041.0 (7,209,317.8–15,553,263.0) | 12,145,721.9 (8,156,576.5–19,842,383.1) | 7085237 → 7080266 | 793668160 → 766097088 | 104521387 → 104521387 | 0.955 | 1.073 |
+| 100000 | appended | 14,874,526.9 (6,902,680.9–16,951,599.5) | 9,600,486.6 (9,461,478.8–16,674,096.5) | 15,077,570.4 (6,901,195.8–17,268,524.1) | 9,522,286.7 (9,196,721.6–16,636,160.6) | 7085237 → 7080266 | 793668160 → 766097088 | 104521387 → 104521387 | 1.014 | 0.992 |
+| 100000 | random | 13,783,992.8 (7,352,100.6–19,641,301.4) | 17,554,759.2 (16,232,403.6–18,230,124.8) | 7,965,862.3 (6,974,157.9–19,949,277.1) | 16,893,889.7 (16,393,269.1–18,201,382.9) | 7085237 → 7080266 | 793668160 → 766097088 | 104521387 → 104521387 | 0.578 | 0.962 |
+
 ### Production sorter, after over before (median of `sort/core`, and of `replay/production`)
 
 | Size | Order | Sort run 1 | Sort run 2 | Replay run 1 | Replay run 2 |
@@ -230,6 +290,21 @@ runs.
   control moves by 10 to 20% between runs. The shuffled cells (0.47 to 0.80)
   are a real gain, because the legacy sort was about half of the *before*
   replay at 100,000 (221 of 495 ms median in run 1).
+- The complete engine replay (`rebase/*`) is the real enclosing workload: at
+  100,000 synapses one call is about 7 to 20 s and 7.1 million allocations,
+  about nine times the allocations of one `ockham::apply`. The core sorter
+  removes 159 to 4,971 allocations per call (0.07% to 1.6%) and 3.1% to 4.0% of
+  the bytes allocated, and leaves peak bytes unchanged. Median time ratios
+  (core over legacy) lie between 0.58 and 1.14 and are below 1 in 15 of 24
+  cells, so core is not faster in every cell. The 100,000 cells are bimodal
+  (min about 7 s, max about 19 s in one run) and run 2 is 10 to 40% slower than
+  run 1 at the small sizes with identical code, which exceeds every
+  legacy-to-core difference except the 100,000 random cell of run 1 (0.58,
+  medians dragged by that bimodality). Read it as "no measurable change in
+  time, slightly less allocation", not as a speed-up of the whole engine: each
+  Ockham replay inside the engine sorts the near-canonical output of core's
+  cleanup, which is the cheap case for the sorter (`sorted` and `appended`
+  above), and it is a small share of an engine call.
 - No cell shows a regression beyond that noise, so the core sorter is kept.
 
 ## Reproduce
