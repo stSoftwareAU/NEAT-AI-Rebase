@@ -16,8 +16,8 @@ representative workload:
 - it makes 2 allocations instead of 30 to 832 and about 60% fewer bytes;
 - the enclosing replay (`ockham::apply`) allocates slightly less and is no
   slower; where the input is shuffled it is about 1.6x to 2.1x faster. Where
-  the synapse list is already sorted or nearly so, the sorter is only 2 to 8%
-  of a replay and the replay difference is within host noise.
+  the synapse list is already sorted or nearly so, the core sorter is only 2 to
+  6% of a replay and the replay difference is within host noise.
 
 Core's key is cached per synapse (`sort_by_cached_key`), so each endpoint is
 resolved once. The pre-change `sort_by_key` resolved the two endpoint names
@@ -63,7 +63,18 @@ cargo run --release --example sort_bench -- --sizes 100,1000,10000,100000 --repe
 
 Run twice in each state (four runs). "Before" is `creature.rs` temporarily
 restored to the pre-change body (uncommitted), "after" is the forwarding
-version.
+version. To reproduce "before" on this branch:
+
+```bash
+git checkout 45f34c4 -- rebase/src/creature.rs
+cargo run --release --example sort_bench -- --sizes 100,1000,10000,100000 --repeats 7 --seed 164 < /dev/null
+git checkout HEAD -- rebase/src/creature.rs
+```
+
+Commit 45f34c4 has the core v0.46.13 bump with the old sorter body, and
+`git diff 45f34c4 HEAD -- rebase/src/creature.rs` touches only the sorter, its
+doc comment and the imports it no longer needs (`HashMap`,
+`parse_synapse_type`), so the checkout restores exactly the pre-change sorter.
 
 | Arm | Measures |
 | --- | --- |
@@ -197,11 +208,12 @@ runs.
   the same amount.
 - `replay/production` allocates 0.1% to 2% less. Its time ratio is below 1 in
   22 of 24 cells and scatters from 0.47 to 1.20 (the two cells above 1 are
-  sorted input), which is host noise for the sorted cases: the sort is 2 to 5% of a replay there (`core sort share` in
-  the bench's stderr table), and the unchanged `sort/legacy` control moves by
-  10 to 20% between runs. The shuffled cells (0.47 to 0.80) are a real gain,
-  because the legacy sort was about half of the *before* replay at 100,000
-  (221 of 495 ms median in run 1).
+  sorted input), which is host noise for the sorted cases: the core sort is 2
+  to 5% of a replay there (`core sort share` in the bench's stderr table; 2 to
+  6% once the appended cells are included), and the unchanged `sort/legacy`
+  control moves by 10 to 20% between runs. The shuffled cells (0.47 to 0.80)
+  are a real gain, because the legacy sort was about half of the *before*
+  replay at 100,000 (221 of 495 ms median in run 1).
 - No cell shows a regression beyond that noise, so the core sorter is kept.
 
 ## Reproduce

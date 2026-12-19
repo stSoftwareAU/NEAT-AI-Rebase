@@ -260,14 +260,15 @@ fn if_branch_roles_sort_by_role_rank_condition_negative_positive() {
 #[test]
 fn partially_sorted_graft_fixture_matches() {
     let mut c = synthetic_creature(200, Order::Sorted, 164);
-    assert!(
-        c.synapses.windows(2).all(|w| {
-            let mut pair = creature_pair(&w[0], &w[1]);
-            legacy_sort_synapses_canonically(&mut pair);
-            pair.synapses[0].from_uuid == w[0].from_uuid
-        }),
-        "the base must start canonical"
-    );
+    // The base must start canonical: both arms leave the real creature (with
+    // its inputs and neurons, so every endpoint resolves) unchanged.
+    let base_edges = edges(&c);
+    let mut base_old = c.clone();
+    let mut base_new = c.clone();
+    legacy_sort_synapses_canonically(&mut base_old);
+    sort_synapses_canonically(&mut base_new);
+    assert_eq!(edges(&base_old), base_edges, "legacy moved the base");
+    assert_eq!(edges(&base_new), base_edges, "core moved the base");
     // A graft appends new neurons and edges after the sorted champion.
     c.neurons.insert(
         c.neurons.len() - c.output,
@@ -277,6 +278,13 @@ fn partially_sorted_graft_fixture_matches() {
     c.synapses.push(synapse("input-0", "graft-1", 0.25));
     c.synapses.push(synapse("graft-1", "output-0", 1.0));
     let before = edges(&c);
+    let mut probe = c.clone();
+    sort_synapses_canonically(&mut probe);
+    assert_ne!(
+        edges(&probe),
+        before,
+        "the appended fixture must not already be canonical"
+    );
     let sorted = assert_arms_identical(&c);
     assert_eq!(sorted.synapses.len(), 203);
     assert_ne!(edges(&sorted), before, "the appended edges must move");
@@ -291,12 +299,6 @@ fn partially_sorted_graft_fixture_matches() {
     assert!(pos("input-0", "graft-1") < pos("input-1", "graft-1"));
     assert!(pos("input-1", "graft-1") < pos("graft-1", "output-0"));
     validate_creature(&sorted).unwrap();
-}
-
-fn creature_pair(a: &neat_core::SynapseExport, b: &neat_core::SynapseExport) -> CreatureExport {
-    // Only used to ask the legacy sorter whether the pair is in order; the
-    // endpoints may name unknown neurons, which sort last.
-    raw(0, 0, Vec::new(), vec![a.clone(), b.clone()])
 }
 
 #[test]
@@ -364,7 +366,8 @@ fn seeded_sweep_matches_across_sizes_orders_and_seeds() {
     }
     assert_eq!(checked, 20 * 7 * 3);
     // Random and appended layouts of 100/1000 synapses must actually move
-    // (4 sizes>=100 only: 2 sizes * 2 orders * 20 seeds = 80 at least).
+    // (only the sizes 100 and 1000 qualify: 2 sizes * 2 orders * 20 seeds = 80
+    // fixtures at least).
     assert!(moved >= 80, "only {moved} fixtures were reordered");
 }
 
