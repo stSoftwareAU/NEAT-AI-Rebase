@@ -11,7 +11,9 @@ unchanged. To reach the shared API, the `neat-core` pin moves from `v0.45.1` to
 `v0.46.13` through `scripts/family-pins.sh`, the repository's normal family-pin
 flow. The pre-change sorter is kept verbatim in example code for differential
 tests and a release-mode benchmark. The benchmark shows a reproducible gain
-with no material regression, so the change is retained. Part of #164.
+with no material regression, so the change is retained.
+
+Part of #164
 
 ## Spec
 
