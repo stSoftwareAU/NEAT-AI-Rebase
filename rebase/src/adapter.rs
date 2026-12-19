@@ -75,8 +75,9 @@ pub fn apply(
 ///
 /// Production ([`apply`]) passes [`crate::creature::sort_synapses_canonically`].
 /// This exists so Issue #164's differential can replay the pre-change sorter on
-/// identical inputs. A sorter that does not leave canonical order makes
-/// `validate_creature` refuse the replay.
+/// identical inputs. The sorter reaches only Ockham removal replays (Forest
+/// patches ignore it), so it is an Ockham replay that is refused when the
+/// sorter does not leave canonical order: `validate_creature` rejects it.
 ///
 /// # Errors
 ///

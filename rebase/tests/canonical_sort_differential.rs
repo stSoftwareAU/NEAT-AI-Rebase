@@ -854,7 +854,7 @@ fn engine_replay_and_verdict_with_each_sorter_are_identical() {
     assert_eq!(verdict_bits(&v_legacy), verdict_bits(&v_core));
     assert!(v_core.winner.is_some());
 
-    // The legacy arm reproduces the goldens recorded with the old body.
+    // Both arms reproduce the goldens recorded with the old body.
     assert_observed_matches_golden(&observe_outcome(&legacy));
     assert_observed_matches_golden(&observe_outcome(&core));
 
