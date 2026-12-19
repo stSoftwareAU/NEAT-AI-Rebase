@@ -43,9 +43,9 @@ use std::fmt;
 
 use neat_core::CreatureExport;
 
-use crate::adapter::{Application, apply, is_present};
+use crate::adapter::{Application, apply_with_sorter, is_present};
 use crate::compat::{Target, check_common};
-use crate::creature::{creature_checksum, validate_source_creature};
+use crate::creature::{creature_checksum, sort_synapses_canonically, validate_source_creature};
 use crate::enhancement::Enhancement;
 
 /// What Rebase is being asked to do.
@@ -187,6 +187,26 @@ impl std::error::Error for RebaseError {}
 /// there is no safe way to build on a creature the scorer would refuse — and
 /// [`RebaseError::Serialise`] when a creature cannot be checksummed.
 pub fn rebase(request: &RebaseRequest<'_>) -> Result<RebaseOutcome, RebaseError> {
+    rebase_with_sorter(request, sort_synapses_canonically)
+}
+
+/// [`rebase`] with the canonical synapse sorter supplied explicitly.
+///
+/// Production ([`rebase`]) passes [`crate::creature::sort_synapses_canonically`].
+/// This exists so Issue #164's differential can replay the pre-change sorter on
+/// identical inputs. The sorter reaches only Ockham removal replays (Forest
+/// patches ignore it), so it is an Ockham replay that is refused when the
+/// sorter does not leave canonical order: `validate_creature` rejects it.
+///
+/// # Errors
+///
+/// [`RebaseError::Champion`] when the supplied champion fails validation —
+/// there is no safe way to build on a creature the scorer would refuse — and
+/// [`RebaseError::Serialise`] when a creature cannot be checksummed.
+pub fn rebase_with_sorter(
+    request: &RebaseRequest<'_>,
+    sort: fn(&mut CreatureExport),
+) -> Result<RebaseOutcome, RebaseError> {
     validate_source_creature(request.champion).map_err(|e| RebaseError::Champion(e.to_string()))?;
     let champion_checksum = creature_checksum(request.champion).map_err(RebaseError::Serialise)?;
     let target = Target::new(request.champion, request.corpus_identity);
@@ -216,7 +236,7 @@ pub fn rebase(request: &RebaseRequest<'_>) -> Result<RebaseOutcome, RebaseError>
             reports.push(report);
             continue;
         }
-        match apply(enhancement, &target) {
+        match apply_with_sorter(enhancement, &target, sort) {
             Ok(Application::Applied { creature, .. }) => {
                 let label = format!("single-{:02}", usable.len());
                 singles.push((label, *creature, vec![meta.id.clone()]));
@@ -240,6 +260,7 @@ pub fn rebase(request: &RebaseRequest<'_>) -> Result<RebaseOutcome, RebaseError>
         request.corpus_identity,
         &usable,
         &mut combination_failures,
+        sort,
     );
 
     // Ordering is fixed: the full bundle, then the singles, then the shorter
@@ -304,13 +325,14 @@ fn build_prefixes(
     corpus_identity: &str,
     usable: &[&Enhancement],
     failures: &mut Vec<String>,
+    sort: fn(&mut CreatureExport),
 ) -> Vec<(usize, CreatureExport, Vec<String>)> {
     let mut out = Vec::with_capacity(usable.len());
     let mut current = champion.clone();
     let mut applied_ids = Vec::new();
     for (k, enhancement) in usable.iter().enumerate() {
         let target = Target::new(&current, corpus_identity);
-        match apply(enhancement, &target) {
+        match apply_with_sorter(enhancement, &target, sort) {
             Ok(Application::Applied { creature, .. }) => {
                 current = *creature;
                 applied_ids.push(enhancement.meta.id.clone());

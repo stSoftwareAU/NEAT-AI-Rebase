@@ -64,8 +64,34 @@ pub fn apply(
     enhancement: &Enhancement,
     target: &Target<'_>,
 ) -> Result<Application, Incompatibility> {
+    apply_with_sorter(
+        enhancement,
+        target,
+        crate::creature::sort_synapses_canonically,
+    )
+}
+
+/// [`apply`] with the canonical synapse sorter supplied explicitly.
+///
+/// Production ([`apply`]) passes [`crate::creature::sort_synapses_canonically`].
+/// This exists so Issue #164's differential can replay the pre-change sorter on
+/// identical inputs. The sorter reaches only Ockham removal replays (Forest
+/// patches ignore it), so it is an Ockham replay that is refused when the
+/// sorter does not leave canonical order: `validate_creature` rejects it.
+///
+/// # Errors
+///
+/// [`Incompatibility::Precondition`] when the adapter cannot reproduce the
+/// change safely on this target. Nothing partial escapes.
+pub fn apply_with_sorter(
+    enhancement: &Enhancement,
+    target: &Target<'_>,
+    sort: fn(&mut CreatureExport),
+) -> Result<Application, Incompatibility> {
     match &enhancement.payload {
         Payload::ForestPatch { patch } => crate::forest::apply(patch, target.creature),
-        Payload::OckhamRemoval { removal } => crate::ockham::apply(removal, target.creature),
+        Payload::OckhamRemoval { removal } => {
+            crate::ockham::apply_with_sorter(removal, target.creature, sort)
+        }
     }
 }
