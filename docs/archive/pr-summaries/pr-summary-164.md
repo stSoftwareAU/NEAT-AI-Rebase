@@ -129,4 +129,4 @@ Not done or not checked:
 - No timing comparison was run on a quiet machine.
   Owner step: re-run `cargo run --release --example sort_bench -- --sizes 100,1000,10000,100000 --repeats 7 --seed 164`
   on a quiet host if quiet-machine numbers are wanted.
-- `cargo deny` was skipped locally because it is not installed. CI runs it.
+- Nothing else was skipped. `cargo deny check` ran inside `./quality.sh`.
