@@ -47,11 +47,15 @@ text is compared) and identical `creature_checksum`.
 | `large_synthetic_creatures_validate_after_sorting` | 1000-synapse creatures pass `validate_creature` after sorting, in every order |
 | `ockham_replay_output_is_a_fixed_point_of_both_sorters` | `ockham::apply` output re-sorted by both arms is byte-identical; a scrambled copy sorts back to it |
 | `ockham_replay_on_a_large_synthetic_creature_matches` | `ockham::apply` on a 400-synapse synthetic creature; output is a fixed point of both sorters |
-| `engine_cohort_and_judge_verdict_match_the_recorded_goldens` | `engine::rebase` with one removal and two Forest patches, then `scorer::judge` with a deterministic in-test scorer: every cohort creature is a fixed point of both sorters; labels, checksums, applied ids and the score bit patterns are pinned |
+| `engine_cohort_and_judge_verdict_match_the_recorded_goldens` | `engine::rebase` with one removal and two Forest patches, then `scorer::judge` with a deterministic in-test scorer: every cohort creature is a fixed point of both sorters; labels, checksums and applied ids are pinned exactly and scores to 1e-6 relative (see below) |
 | `cli_replay_matches_the_recorded_goldens_and_its_output_is_a_fixed_point` | the same through `cli::run_with` on a real corpus: candidates, verdict, emitted checksum, published creature |
 
 The golden literals were recorded while the core v0.46.13 bump was in place
 but `creature.rs` still had the old body, and passed unchanged after the swap.
+Scores are compared to a relative tolerance of 1e-6, not exact bits: they go
+through the platform's `f32` maths library, whose low bits differ between
+operating systems and CPUs, while the exact checksums already prove that both
+sorters produced identical creatures.
 No worker counts exist on this path: the sorter, the engine and the in-test
 scorer are single-threaded.
 

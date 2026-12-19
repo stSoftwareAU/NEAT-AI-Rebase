@@ -37,9 +37,15 @@ with no material regression, so the change is retained. Closes #164.
 - Real replays cannot be pointed at the legacy sorter without a test-only seam
   in production, which the standards forbid. So the replay layer checks two
   things. First, every replay output is a fixed point of both sorters. Second,
-  golden literals (labels, checksums, applied ids, winner, score bit patterns)
-  were recorded with the old body on the bumped core and still pass unchanged
-  after the swap.
+  golden literals (labels, checksums, applied ids, winner, scores) were
+  recorded with the old body on the bumped core and still pass unchanged after
+  the swap. Labels, checksums, applied ids, ranking order and the winner are
+  exact; the checksums cover every synapse in order, so they prove both sorters
+  built byte-identical creatures. Scores are pinned to a relative tolerance of
+  1e-6 rather than exact bits, because they pass through the platform's `f32`
+  maths library and the low bits differ between the machine that
+  recorded them and the Linux CI runner (exact-bit goldens failed in CI on
+  every commit of this PR).
 
 ### Undiscoverable Facts
 

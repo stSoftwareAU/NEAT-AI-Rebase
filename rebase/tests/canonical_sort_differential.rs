@@ -720,6 +720,13 @@ fn observe_cli() -> (RebaseSummary, CreatureExport) {
 // Golden literals recorded with the OLD production sorter (NEAT-AI-core
 // v0.46.13 bump in place, `creature.rs` still the pre-change body) and left
 // unchanged by the swap to core's sorter.
+//
+// Labels, checksums and applied ids are pinned exactly: the checksums cover
+// every synapse in order, so they prove both sorters produced byte-identical
+// creatures. Scores are pinned to `SCORE_REL_TOLERANCE` instead of exact bits,
+// because they pass through the platform's `f32` maths library (`exp`, `tanh`)
+// and the low bits differ between, for example, macOS on aarch64 and Linux on
+// x86_64. The ranking order and the winner's label stay exact.
 const GOLDEN_LABELS: [&str; 6] = [
     "baseline",
     "bundle",
@@ -750,6 +757,28 @@ const GOLDEN_RANKED: [(&str, u64); 5] = [
 const GOLDEN_EMITTED_CHECKSUM: &str =
     "87914de2cd6953cd60618a095a7e9fa60aa0b6d76f62d4fce868cc862cf21f50";
 
+/// Relative tolerance for score goldens; see the note above the goldens.
+const SCORE_REL_TOLERANCE: f64 = 1e-6;
+
+fn assert_score_close(actual_bits: u64, golden_bits: u64, what: &str) {
+    let actual = f64::from_bits(actual_bits);
+    let golden = f64::from_bits(golden_bits);
+    let scale = actual.abs().max(golden.abs()).max(f64::MIN_POSITIVE);
+    assert!(
+        (actual - golden).abs() <= SCORE_REL_TOLERANCE * scale,
+        "{what}: score {actual} differs from golden {golden} by more than {SCORE_REL_TOLERANCE} relative"
+    );
+}
+
+fn assert_ranked_matches_golden(ranked: &[(&str, u64)]) {
+    let labels: Vec<&str> = ranked.iter().map(|(l, _)| *l).collect();
+    let golden_labels: Vec<&str> = GOLDEN_RANKED.iter().map(|(l, _)| *l).collect();
+    assert_eq!(labels, golden_labels, "ranking order");
+    for ((label, bits), (_, golden)) in ranked.iter().zip(GOLDEN_RANKED.iter()) {
+        assert_score_close(*bits, *golden, label);
+    }
+}
+
 fn golden_applied_ids() -> Vec<Vec<&'static str>> {
     vec![
         vec![],
@@ -767,13 +796,12 @@ fn engine_cohort_and_judge_verdict_match_the_recorded_goldens() {
     assert_eq!(o.labels, GOLDEN_LABELS);
     assert_eq!(o.checksums, GOLDEN_CHECKSUMS);
     assert_eq!(o.applied_ids, golden_applied_ids());
-    assert_eq!(o.baseline_bits, GOLDEN_BASELINE_BITS);
+    assert_score_close(o.baseline_bits, GOLDEN_BASELINE_BITS, "baseline");
     let ranked: Vec<(&str, u64)> = o.ranked.iter().map(|(l, b)| (l.as_str(), *b)).collect();
-    assert_eq!(ranked, GOLDEN_RANKED);
-    assert_eq!(
-        o.winner,
-        Some(("single-00".to_string(), 4607182418800017403))
-    );
+    assert_ranked_matches_golden(&ranked);
+    let (winner, winner_bits) = o.winner.expect("single-00 wins");
+    assert_eq!(winner, "single-00");
+    assert_score_close(winner_bits, GOLDEN_RANKED[0].1, "winner");
 }
 
 #[test]
@@ -799,16 +827,20 @@ fn cli_replay_matches_the_recorded_goldens_and_its_output_is_a_fixed_point() {
         .collect();
     assert_eq!(ids, golden_applied_ids());
     let verdict = summary.verdict.as_ref().expect("scoring ran");
-    assert_eq!(verdict.baseline.score.to_bits(), GOLDEN_BASELINE_BITS);
+    assert_score_close(
+        verdict.baseline.score.to_bits(),
+        GOLDEN_BASELINE_BITS,
+        "baseline",
+    );
     let ranked: Vec<(&str, u64)> = verdict
         .candidates
         .iter()
         .map(|c| (c.label.as_str(), c.result.score.to_bits()))
         .collect();
-    assert_eq!(ranked, GOLDEN_RANKED);
+    assert_ranked_matches_golden(&ranked);
     let winner = verdict.winner.as_ref().expect("single-00 wins");
     assert_eq!(winner.label, "single-00");
-    assert_eq!(winner.result.score.to_bits(), 4607182418800017403);
+    assert_score_close(winner.result.score.to_bits(), GOLDEN_RANKED[0].1, "winner");
     assert_eq!(
         summary.emitted_checksum.as_deref(),
         Some(GOLDEN_EMITTED_CHECKSUM)
