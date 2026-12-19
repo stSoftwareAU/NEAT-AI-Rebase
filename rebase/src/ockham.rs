@@ -183,12 +183,33 @@ pub fn apply(
     removal: &OckhamRemoval,
     target: &CreatureExport,
 ) -> Result<Application, Incompatibility> {
+    apply_with_sorter(removal, target, sort_synapses_canonically)
+}
+
+/// [`apply`] with the canonical synapse sorter supplied explicitly.
+///
+/// Production ([`apply`]) passes [`crate::creature::sort_synapses_canonically`].
+/// This exists so Issue #164's differential can replay the pre-change sorter on
+/// identical inputs. A sorter that does not leave the synapses in canonical
+/// order makes `validate_creature` refuse the replay.
+///
+/// # Errors
+///
+/// [`Incompatibility::Precondition`] when the recorded transformation cannot be
+/// reproduced safely on this champion. Nothing partial escapes.
+pub fn apply_with_sorter(
+    removal: &OckhamRemoval,
+    target: &CreatureExport,
+    sort: fn(&mut CreatureExport),
+) -> Result<Application, Incompatibility> {
     if is_present(removal, target) {
         return Ok(Application::AlreadyPresent);
     }
     let (mut creature, mut removed_uuids) = match removal.strategy {
-        RemovalStrategy::MeanAblation { mean } => ablate_mean(target, &removal.neuron_uuid, mean)?,
-        RemovalStrategy::IdentityCollapse => collapse_identity(target, &removal.neuron_uuid)?,
+        RemovalStrategy::MeanAblation { mean } => {
+            ablate_mean(target, &removal.neuron_uuid, mean, sort)?
+        }
+        RemovalStrategy::IdentityCollapse => collapse_identity(target, &removal.neuron_uuid, sort)?,
     };
     let added_uuids = retire_folded_hidden_ids(target, &mut creature, &mut removed_uuids);
     validate_creature(&creature).map_err(|e| Refusal::Invalid(e.to_string()))?;
@@ -263,6 +284,7 @@ fn ablate_mean(
     target: &CreatureExport,
     uuid: &str,
     mean: f64,
+    sort: fn(&mut CreatureExport),
 ) -> Result<(CreatureExport, Vec<String>), Refusal> {
     if !mean.is_finite() {
         return Err(Refusal::NonFiniteMean(mean));
@@ -297,7 +319,7 @@ fn ablate_mean(
         .map_err(|error| Refusal::Invalid(error.to_string()))?;
     let mut removed = vec![uuid.to_string()];
     cleanup_cascade(&mut working, &mut removed)?;
-    sort_synapses_canonically(&mut working);
+    sort(&mut working);
     validate_creature(&working).map_err(|e| Refusal::Invalid(e.to_string()))?;
     Ok((working, removed))
 }
@@ -306,6 +328,7 @@ fn ablate_mean(
 fn collapse_identity(
     target: &CreatureExport,
     uuid: &str,
+    sort: fn(&mut CreatureExport),
 ) -> Result<(CreatureExport, Vec<String>), Refusal> {
     let neuron = neuron_by_uuid(target, uuid).ok_or_else(|| Refusal::UnknownNeuron(uuid.into()))?;
     if neuron.neuron_type != "hidden" {
@@ -355,7 +378,7 @@ fn collapse_identity(
     let mut working = collapsed.creature;
     let mut removed = vec![uuid.to_string()];
     cleanup_cascade(&mut working, &mut removed)?;
-    sort_synapses_canonically(&mut working);
+    sort(&mut working);
     validate_creature(&working).map_err(|e| Refusal::Invalid(e.to_string()))?;
     Ok((working, removed))
 }

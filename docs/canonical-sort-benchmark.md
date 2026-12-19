@@ -32,7 +32,10 @@ The pre-change body is kept verbatim as `legacy_sort_synapses_canonically` in
 sort a clone with each arm and require identical `creature_to_json` bytes,
 identical synapse lists (weights compared by `to_bits`), identical
 `validate_creature` results (the whole `Result<(), CreatureFault>`, so error
-text is compared) and identical `creature_checksum`.
+text is compared) and identical `creature_checksum`. The replay tests go
+further: both sorters are threaded through the production replay itself
+(`ockham::apply_with_sorter`, `engine::rebase_with_sorter`) and replayed and
+scored side by side in one run.
 
 | Test | Covers |
 | --- | --- |
@@ -48,6 +51,9 @@ text is compared) and identical `creature_checksum`.
 | `ockham_replay_output_is_a_fixed_point_of_both_sorters` | `ockham::apply` output re-sorted by both arms is byte-identical; a scrambled copy sorts back to it |
 | `ockham_replay_on_a_large_synthetic_creature_matches` | `ockham::apply` on a 400-synapse synthetic creature; output is a fixed point of both sorters |
 | `engine_cohort_and_judge_verdict_match_the_recorded_goldens` | `engine::rebase` with one removal and two Forest patches, then `scorer::judge` with a deterministic in-test scorer: every cohort creature is a fixed point of both sorters; labels, checksums and applied ids are pinned exactly and scores to 1e-6 relative (see below) |
+| `ockham_replay_with_each_sorter_is_identical` | `ockham::apply_with_sorter` with the legacy and the core sorter on identical inputs: mean ablation of `h1` and identity collapse of `h3` on the fleet champion, refusals (not hidden, non-finite mean) with identical errors, unknown uuids, and canonicalised 100- and 2000-synapse synthetic creatures with both strategies; full `Result`, `creature_to_json` bytes, weight and bias bits, added and removed uuids all equal |
+| `engine_replay_and_verdict_with_each_sorter_are_identical` | `engine::rebase_with_sorter` with each sorter: equal `RebaseOutcome`s, candidate labels, applied ids, checksums and bytes; `scorer::judge` verdicts (baseline, ranking, winner, score and error bits) equal; the legacy arm still matches the recorded goldens; a 400-synapse synthetic cohort with four removals is equal too |
+| `a_divergent_sorter_is_detected_by_the_replay_differential` | positive control: a sorter that reverses the canonical order passed to `engine::rebase_with_sorter` makes the Ockham enhancement `Incompatible` (`SORT_FAILURE`, `synapses not sorted`) while production reports it applied, so the seam provably reaches the replay |
 | `cli_replay_matches_the_recorded_goldens_and_its_output_is_a_fixed_point` | the same through `cli::run_with` on a real corpus: candidates, verdict, emitted checksum, published creature |
 
 The golden literals were recorded while the core v0.46.13 bump was in place

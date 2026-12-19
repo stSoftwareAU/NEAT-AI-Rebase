@@ -15,7 +15,13 @@
 //!   arms, plus golden literals (candidate labels, checksums, applied patch
 //!   ids and the `judge` verdict from a deterministic in-test scorer) that
 //!   were recorded with the OLD production body and must still hold after the
-//!   swap, unchanged.
+//!   swap, unchanged;
+//! * side-by-side replays: both sorters are threaded through the production
+//!   replay itself via `ockham::apply_with_sorter` and
+//!   `engine::rebase_with_sorter`, on identical inputs in one run. The full
+//!   results, the candidate bytes and checksums, and the scored `judge`
+//!   verdicts must be identical, and a deliberately divergent sorter proves
+//!   the seam really reaches the replay. The goldens above are retained.
 //!
 //! No worker counts exist on this path: the sorter, the engine and the
 //! in-test scorer are all single-threaded, so there is no parallelism setting
@@ -33,14 +39,18 @@ use neat_ai_rebase::corpus::corpus_info;
 use neat_ai_rebase::creature::{
     CreatureFault, creature_checksum, sort_synapses_canonically, validate_creature,
 };
-use neat_ai_rebase::engine::{RebaseOutcome, RebaseRequest, rebase};
+use neat_ai_rebase::engine::{
+    EnhancementOutcome, RebaseOutcome, RebaseRequest, rebase, rebase_with_sorter,
+};
 use neat_ai_rebase::enhancement::{
     Enhancement, OckhamRemoval, Payload, ProducerContext, RemovalStrategy,
 };
 use neat_ai_rebase::fixtures::{creature, evolved_descendant, neuron, synapse, typed_synapse};
 use neat_ai_rebase::ockham;
 use neat_ai_rebase::patch::{Node, Patch, Provenance};
-use neat_ai_rebase::scorer::{DirectoryScorer, ScoreResult, ScorerError, ScorerMode, judge};
+use neat_ai_rebase::scorer::{
+    DirectoryScorer, ScoreResult, ScorerError, ScorerMode, Verdict, judge,
+};
 use neat_core::training_data::TrainingDataConfig;
 use neat_core::{CreatureExport, compile_creature, creature_to_json, parse_creature_json};
 
@@ -616,6 +626,10 @@ fn ockham_replay_on_a_large_synthetic_creature_matches() {
     }
 }
 
+fn judge_outcome(outcome: &RebaseOutcome, dir: &Path, staging: &Path) -> Verdict {
+    judge(&MseScorer, outcome, dir, staging, 1e-9, ScorerMode::Full).unwrap()
+}
+
 /// What the cohort and the verdict recorded, in a form that can be pinned.
 #[derive(Debug, PartialEq)]
 struct Observed {
@@ -628,7 +642,10 @@ struct Observed {
 }
 
 fn observe() -> Observed {
-    let outcome = replay_outcome();
+    observe_outcome(&replay_outcome())
+}
+
+fn observe_outcome(outcome: &RebaseOutcome) -> Observed {
     for c in &outcome.cohort {
         assert_resort_is_a_noop(&c.creature, &c.label);
         // The recorded checksum is the checksum of the re-sorted creature too.
@@ -638,15 +655,7 @@ fn observe() -> Observed {
     }
     let tmp = tempfile::tempdir().unwrap();
     let staging = tmp.path().join("staging");
-    let verdict = judge(
-        &MseScorer,
-        &outcome,
-        tmp.path(),
-        &staging,
-        1e-9,
-        ScorerMode::Full,
-    )
-    .unwrap();
+    let verdict = judge_outcome(outcome, tmp.path(), &staging);
     Observed {
         labels: outcome.cohort.iter().map(|c| c.label.clone()).collect(),
         checksums: outcome.cohort.iter().map(|c| c.checksum.clone()).collect(),
@@ -665,6 +674,266 @@ fn observe() -> Observed {
             .winner
             .as_ref()
             .map(|w| (w.label.clone(), w.result.score.to_bits())),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Side-by-side replay through the production seam
+// ---------------------------------------------------------------------------
+
+fn assert_applications_identical(
+    legacy: &Result<neat_ai_rebase::Application, neat_ai_rebase::Incompatibility>,
+    core: &Result<neat_ai_rebase::Application, neat_ai_rebase::Incompatibility>,
+    what: &str,
+) -> bool {
+    assert_eq!(legacy, core, "{what}: results differ");
+    let (
+        Ok(neat_ai_rebase::Application::Applied {
+            creature: a,
+            added_uuids: add_a,
+            removed_uuids: rem_a,
+        }),
+        Ok(neat_ai_rebase::Application::Applied {
+            creature: b,
+            added_uuids: add_b,
+            removed_uuids: rem_b,
+        }),
+    ) = (legacy, core)
+    else {
+        return false;
+    };
+    assert_eq!(
+        creature_to_json(a).unwrap().as_bytes(),
+        creature_to_json(b).unwrap().as_bytes(),
+        "{what}: creature_to_json bytes differ"
+    );
+    assert_eq!(add_a, add_b, "{what}: added_uuids");
+    assert_eq!(rem_a, rem_b, "{what}: removed_uuids");
+    assert_eq!(a.neurons.len(), b.neurons.len(), "{what}: neuron count");
+    for (x, y) in a.neurons.iter().zip(&b.neurons) {
+        assert_eq!(x.uuid, y.uuid, "{what}: neuron uuid");
+        assert_eq!(
+            x.bias.to_bits(),
+            y.bias.to_bits(),
+            "{what}: bias {}",
+            x.uuid
+        );
+    }
+    assert_eq!(a.synapses.len(), b.synapses.len(), "{what}: synapse count");
+    for (i, (x, y)) in a.synapses.iter().zip(&b.synapses).enumerate() {
+        assert_eq!(x.from_uuid, y.from_uuid, "{what}: from at {i}");
+        assert_eq!(x.to_uuid, y.to_uuid, "{what}: to at {i}");
+        assert_eq!(
+            x.weight.to_bits(),
+            y.weight.to_bits(),
+            "{what}: weight at {i}"
+        );
+    }
+    true
+}
+
+fn replay_both(removal: &OckhamRemoval, target: &CreatureExport, what: &str) -> bool {
+    let legacy = ockham::apply_with_sorter(removal, target, legacy_sort_synapses_canonically);
+    let core = ockham::apply_with_sorter(removal, target, sort_synapses_canonically);
+    assert_applications_identical(&legacy, &core, what)
+}
+
+#[test]
+fn ockham_replay_with_each_sorter_is_identical() {
+    let champion = fleet_champion();
+    let identity = |uuid: &str| OckhamRemoval {
+        neuron_uuid: uuid.into(),
+        strategy: RemovalStrategy::IdentityCollapse,
+    };
+    assert!(replay_both(
+        &removal("h1", 0.25),
+        &champion,
+        "fleet mean h1"
+    ));
+    assert!(replay_both(&identity("h3"), &champion, "fleet identity h3"));
+
+    // Refused cases: both arms must return the identical `Err`.
+    for (what, r) in [
+        ("not hidden", removal("output-0", 0.0)),
+        ("not hidden identity", identity("output-0")),
+        ("non-finite mean", removal("h1", f64::NAN)),
+    ] {
+        let legacy = ockham::apply_with_sorter(&r, &champion, legacy_sort_synapses_canonically);
+        let core = ockham::apply_with_sorter(&r, &champion, sort_synapses_canonically);
+        // NaN never equals itself, so compare the refusals by text.
+        match (&legacy, &core) {
+            (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{what}"),
+            other => panic!("{what}: expected two refusals, got {other:?}"),
+        }
+    }
+    // An unknown uuid is not a refusal: both arms report it already absent.
+    for r in [removal("ghost", 0.0), identity("ghost")] {
+        let legacy = ockham::apply_with_sorter(&r, &champion, legacy_sort_synapses_canonically);
+        let core = ockham::apply_with_sorter(&r, &champion, sort_synapses_canonically);
+        assert_eq!(legacy, core);
+        assert_eq!(legacy, Ok(neat_ai_rebase::Application::AlreadyPresent));
+    }
+
+    let mut applied = 0usize;
+    let mut total = 0usize;
+    for n in [100usize, 2000] {
+        let canonical = assert_arms_identical(&synthetic_creature(n, Order::Appended, 164));
+        for hidden in [1usize, 2, 5, 9, 14] {
+            let uuid = format!("h{hidden}");
+            for r in [removal(&uuid, 0.125), identity(&uuid)] {
+                total += 1;
+                if replay_both(&r, &canonical, &format!("n={n} {uuid} {:?}", r.strategy)) {
+                    applied += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(total, 20);
+    assert!(
+        applied > 0,
+        "no synthetic replay applied: the loop is vacuous"
+    );
+}
+
+/// Per-candidate and verdict observables compared exactly between arms.
+fn assert_outcomes_identical(legacy: &RebaseOutcome, core: &RebaseOutcome) {
+    assert_eq!(legacy, core, "RebaseOutcomes differ");
+    assert_eq!(legacy.cohort.len(), core.cohort.len());
+    for (a, b) in legacy.cohort.iter().zip(&core.cohort) {
+        assert_eq!(a.label, b.label);
+        assert_eq!(a.applied_ids, b.applied_ids, "{}", a.label);
+        assert_eq!(a.checksum, b.checksum, "{}", a.label);
+        assert_eq!(
+            creature_to_json(&a.creature).unwrap().as_bytes(),
+            creature_to_json(&b.creature).unwrap().as_bytes(),
+            "{}: bytes differ",
+            a.label
+        );
+    }
+}
+
+type Bits = (String, u64, u64);
+
+fn verdict_bits(v: &Verdict) -> (u64, u64, Vec<Bits>, Option<Bits>) {
+    let bits =
+        |label: &str, r: &ScoreResult| (label.to_string(), r.score.to_bits(), r.error.to_bits());
+    (
+        v.baseline.score.to_bits(),
+        v.baseline.error.to_bits(),
+        v.candidates
+            .iter()
+            .map(|c| bits(&c.label, &c.result))
+            .collect(),
+        v.winner.as_ref().map(|w| bits(&w.label, &w.result)),
+    )
+}
+
+#[test]
+fn engine_replay_and_verdict_with_each_sorter_are_identical() {
+    let champion = fleet_champion();
+    let enhancements = enhancements(CORPUS);
+    let request = RebaseRequest {
+        champion: &champion,
+        enhancements: &enhancements,
+        corpus_identity: CORPUS,
+        max_candidates: 0,
+    };
+    let legacy = rebase_with_sorter(&request, legacy_sort_synapses_canonically).unwrap();
+    let core = rebase_with_sorter(&request, sort_synapses_canonically).unwrap();
+    assert_outcomes_identical(&legacy, &core);
+    assert_eq!(core, replay_outcome(), "the seam must equal production");
+
+    let tmp_legacy = tempfile::tempdir().unwrap();
+    let tmp_core = tempfile::tempdir().unwrap();
+    let v_legacy = judge_outcome(
+        &legacy,
+        tmp_legacy.path(),
+        &tmp_legacy.path().join("staging"),
+    );
+    let v_core = judge_outcome(&core, tmp_core.path(), &tmp_core.path().join("staging"));
+    assert_eq!(verdict_bits(&v_legacy), verdict_bits(&v_core));
+    assert!(v_core.winner.is_some());
+
+    // The legacy arm reproduces the goldens recorded with the old body.
+    assert_observed_matches_golden(&observe_outcome(&legacy));
+    assert_observed_matches_golden(&observe_outcome(&core));
+
+    // Larger synthetic cohort (no scoring: MseScorer only handles 2 inputs).
+    let synthetic = assert_arms_identical(&synthetic_creature(400, Order::Appended, 164));
+    let ctx = ProducerContext {
+        producer: "neat-ai-test/164".into(),
+        base_checksum: creature_checksum(&synthetic).unwrap(),
+        base_score: 0.5,
+        improved_score: 0.6,
+        corpus_identity: CORPUS.into(),
+        input_count: synthetic.input,
+        output_count: synthetic.output,
+    };
+    let synthetic_enhancements: Vec<Enhancement> = [
+        ("h2", RemovalStrategy::MeanAblation { mean: 0.125 }),
+        ("h6", RemovalStrategy::IdentityCollapse),
+        ("h11", RemovalStrategy::MeanAblation { mean: -0.5 }),
+        ("h17", RemovalStrategy::IdentityCollapse),
+    ]
+    .into_iter()
+    .map(|(uuid, strategy)| {
+        Enhancement::new(
+            Payload::OckhamRemoval {
+                removal: OckhamRemoval {
+                    neuron_uuid: uuid.into(),
+                    strategy,
+                },
+            },
+            &ctx,
+        )
+    })
+    .collect();
+    let request = RebaseRequest {
+        champion: &synthetic,
+        enhancements: &synthetic_enhancements,
+        corpus_identity: CORPUS,
+        max_candidates: 0,
+    };
+    let legacy = rebase_with_sorter(&request, legacy_sort_synapses_canonically).unwrap();
+    let core = rebase_with_sorter(&request, sort_synapses_canonically).unwrap();
+    assert_outcomes_identical(&legacy, &core);
+    assert!(
+        core.cohort.len() > 1,
+        "the synthetic cohort holds only the baseline: {:?}",
+        core.reports
+    );
+}
+
+/// Reverses the canonical order, so no replay can validate.
+fn reversed(c: &mut CreatureExport) {
+    sort_synapses_canonically(c);
+    c.synapses.reverse();
+}
+
+#[test]
+fn a_divergent_sorter_is_detected_by_the_replay_differential() {
+    let champion = fleet_champion();
+    let enhancements = enhancements(CORPUS);
+    let request = RebaseRequest {
+        champion: &champion,
+        enhancements: &enhancements,
+        corpus_identity: CORPUS,
+        max_candidates: 0,
+    };
+    let production = rebase_with_sorter(&request, sort_synapses_canonically).unwrap();
+    let divergent = rebase_with_sorter(&request, reversed).unwrap();
+    assert_ne!(production, divergent, "the seam did not reach the replay");
+
+    assert!(matches!(
+        production.reports[0].outcome,
+        EnhancementOutcome::Applied
+    ));
+    match &divergent.reports[0].outcome {
+        EnhancementOutcome::Incompatible(msg) => {
+            assert!(msg.contains("SORT_FAILURE"), "{msg}");
+            assert!(msg.contains("synapses not sorted"), "{msg}");
+        }
+        other => panic!("expected Incompatible, got {other:?}"),
     }
 }
 
@@ -792,16 +1061,19 @@ fn golden_applied_ids() -> Vec<Vec<&'static str>> {
 
 #[test]
 fn engine_cohort_and_judge_verdict_match_the_recorded_goldens() {
-    let o = observe();
+    assert_observed_matches_golden(&observe());
+}
+
+fn assert_observed_matches_golden(o: &Observed) {
     assert_eq!(o.labels, GOLDEN_LABELS);
     assert_eq!(o.checksums, GOLDEN_CHECKSUMS);
     assert_eq!(o.applied_ids, golden_applied_ids());
     assert_score_close(o.baseline_bits, GOLDEN_BASELINE_BITS, "baseline");
     let ranked: Vec<(&str, u64)> = o.ranked.iter().map(|(l, b)| (l.as_str(), *b)).collect();
     assert_ranked_matches_golden(&ranked);
-    let (winner, winner_bits) = o.winner.expect("single-00 wins");
+    let (winner, winner_bits) = o.winner.as_ref().expect("single-00 wins");
     assert_eq!(winner, "single-00");
-    assert_score_close(winner_bits, GOLDEN_RANKED[0].1, "winner");
+    assert_score_close(*winner_bits, GOLDEN_RANKED[0].1, "winner");
 }
 
 #[test]
