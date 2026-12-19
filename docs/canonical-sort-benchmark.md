@@ -71,10 +71,11 @@ cargo run --release --example sort_bench -- --sizes 100,1000,10000,100000 --repe
 git checkout HEAD -- rebase/src/creature.rs
 ```
 
-Commit 45f34c4 has the core v0.46.13 bump with the old sorter body, and
-`git diff 45f34c4 HEAD -- rebase/src/creature.rs` touches only the sorter, its
-doc comment and the imports it no longer needs (`HashMap`,
-`parse_synapse_type`), so the checkout restores exactly the pre-change sorter.
+Checking out only `rebase/src/creature.rs` from 45f34c4 (the base branch head)
+keeps this branch's core v0.46.13 pin in `rebase/Cargo.toml` and restores the
+pre-change sorter body. `git diff 45f34c4 HEAD -- rebase/src/creature.rs`
+touches only the sorter, its doc comment and the imports it no longer needs
+(`HashMap`, `parse_synapse_type`).
 
 | Arm | Measures |
 | --- | --- |
@@ -135,6 +136,7 @@ brackets. Allocations, bytes and peak are per operation and identical across
 runs.
 
 ### `sort/legacy` (control: unchanged code in both states)
+
 | Size | Order | before run 1 | before run 2 | after run 1 | after run 2 | Allocs/op before→after | Bytes/op before→after | Peak bytes before→after |
 | ---: | --- | ---: | ---: | ---: | ---: | --- | --- | --- |
 | 100 | appended | 19.0 (17.0–26.6) | 29.0 (20.7–35.2) | 17.1 (16.5–26.3) | 26.8 (17.6–36.4) | 30 → 30 | 10002 → 10002 | 10002 → 10002 |
@@ -149,7 +151,9 @@ runs.
 | 100000 | appended | 29,563.0 (26,448.1–32,485.6) | 32,205.5 (27,008.6–37,999.4) | 29,828.6 (26,725.0–40,731.6) | 32,430.1 (29,808.1–41,546.2) | 832 → 832 | 8038459 → 8038459 | 8038459 → 8038459 |
 | 100000 | random | 220,985.2 (205,507.9–292,711.2) | 223,699.5 (196,003.9–238,880.5) | 216,944.6 (196,456.1–237,768.4) | 228,810.1 (189,775.1–258,035.3) | 832 → 832 | 8038459 → 8038459 | 8038459 → 8038459 |
 | 100000 | sorted | 9,384.6 (8,251.6–12,139.3) | 11,456.9 (8,275.0–13,476.4) | 8,636.2 (7,890.7–11,775.1) | 10,168.8 (7,918.9–16,109.9) | 832 → 832 | 8038459 → 8038459 | 8038459 → 8038459 |
+
 ### `sort/core` (production sorter: pre-change before, core after)
+
 | Size | Order | before run 1 | before run 2 | after run 1 | after run 2 | Allocs/op before→after | Bytes/op before→after | Peak bytes before→after |
 | ---: | --- | ---: | ---: | ---: | ---: | --- | --- | --- |
 | 100 | appended | 22.6 (17.4–36.1) | 27.1 (20.8–29.3) | 8.9 (5.8–9.6) | 8.8 (6.3–11.8) | 30 → 2 | 10002 → 4008 | 10002 → 4008 |
@@ -164,7 +168,9 @@ runs.
 | 100000 | appended | 31,017.6 (28,179.6–38,327.9) | 32,504.2 (27,432.6–33,100.5) | 11,003.4 (9,318.3–14,033.0) | 11,945.9 (10,181.9–14,315.8) | 832 → 2 | 8038459 → 3225608 | 8038459 → 3225608 |
 | 100000 | random | 227,601.9 (209,884.8–259,858.7) | 223,156.6 (207,049.1–246,910.2) | 17,429.4 (12,768.4–21,340.2) | 16,334.8 (14,156.5–23,802.7) | 832 → 2 | 8038459 → 3225608 | 8038459 → 3225608 |
 | 100000 | sorted | 9,410.2 (7,714.8–15,274.5) | 9,191.7 (7,037.3–11,215.5) | 4,934.9 (4,713.0–6,487.2) | 5,821.5 (5,172.8–7,094.8) | 832 → 2 | 8038459 → 3225608 | 8038459 → 3225608 |
+
 ### `replay/production` (`ockham::apply`, one removal)
+
 | Size | Order | before run 1 | before run 2 | after run 1 | after run 2 | Allocs/op before→after | Bytes/op before→after | Peak bytes before→after |
 | ---: | --- | ---: | ---: | ---: | ---: | --- | --- | --- |
 | 100 | appended | 198.0 (122.8–362.6) | 194.9 (122.5–235.4) | 177.6 (114.2–218.2) | 159.3 (141.1–362.2) | 1332 → 1305 | 137910 → 132423 | 36715 → 36715 |
