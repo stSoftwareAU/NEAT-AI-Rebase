@@ -6,12 +6,11 @@
 //! still byte-for-byte what it was, which
 //! `champion_bytes_unchanged_after_a_full_rebase` pins.
 
-use std::collections::HashMap;
 use std::fmt;
 
 use neat_core::{
     CreatureExport, ValidateOptions, compile_creature, creature_to_json, creature_validate,
-    parse_creature_json, parse_synapse_type, validate_no_duplicate_synapses,
+    parse_creature_json, validate_no_duplicate_synapses,
 };
 use sha2::{Digest, Sha256};
 
@@ -209,30 +208,14 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0)
 }
 
-/// Sort synapses by `(from index, to index, type)` — `creature_validate`
-/// rule 25.
+/// NEAT-AI-core's canonical synapse sorter (Issue #164): sort synapses by
+/// `(from index, to index, type)` — `creature_validate` rule 25.
 ///
 /// An endpoint naming no neuron sorts last (`usize::MAX`) rather than being
 /// dropped, so the validator still reports it instead of the sort quietly
-/// reordering a broken creature.
-pub fn sort_synapses_canonically(creature: &mut CreatureExport) {
-    let mut index: HashMap<String, usize> =
-        HashMap::with_capacity(creature.input + creature.neurons.len());
-    for i in 0..creature.input {
-        index.insert(format!("input-{i}"), i);
-    }
-    for (j, neuron) in creature.neurons.iter().enumerate() {
-        index.insert(neuron.uuid.clone(), creature.input + j);
-    }
-    let resolve = |uuid: &str| index.get(uuid).copied().unwrap_or(usize::MAX);
-    creature.synapses.sort_by_key(|s| {
-        (
-            resolve(&s.from_uuid),
-            resolve(&s.to_uuid),
-            parse_synapse_type(s.synapse_type.as_deref()) as u8,
-        )
-    });
-}
+/// reordering a broken creature. The sort is stable: equal keys, including
+/// duplicate triples, keep their original relative order.
+pub use neat_core::sort_synapses_canonically;
 
 #[cfg(test)]
 mod tests {
