@@ -297,8 +297,8 @@ the `rebase/core` over `rebase/legacy` median ratio for each run.
   the bytes allocated, and leaves peak bytes unchanged. Median time ratios
   (core over legacy) lie between 0.58 and 1.14 and are below 1 in 15 of 24
   cells, so core is not faster in every cell. The 100,000 cells are bimodal
-  (min about 7 s, max about 19 s in one run) and run 2 is 10 to 40% slower than
-  run 1 at the small sizes with identical code, which exceeds every
+  (min about 7 s, max about 19 s in one run) and run 2 is 15 to 65% slower than
+  run 1 at 100 and 1,000 synapses with identical code, which exceeds every
   legacy-to-core difference except the 100,000 random cell of run 1 (0.58,
   medians dragged by that bimodality). Read it as "no measurable change in
   time, slightly less allocation", not as a speed-up of the whole engine: each
