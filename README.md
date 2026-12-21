@@ -493,12 +493,17 @@ job, because a downgrade reuses a version the machines have already built and
 the new binary would never install. Once that bump merges,
 `.github/workflows/release.yml` fires on the push to `Develop`, reads the
 version out of `rebase/Cargo.toml` and cuts tag `v<version>` with a matching
-GitHub release — skipping silently when the tag or release already exists — so
+GitHub release — skipping an existing release and recovering a tag left without
+its release — so
 [NEAT-AI-Forests](https://github.com/stSoftwareAU/NEAT-AI-Forests) can pin
 `neat-ai-rebase` to a release rather than to a commit SHA.
+The `release` job binds to the `production` Environment, whose branch policy
+permits `Develop` without a required reviewer or wait timer. It publishes with
+`GITHUB_TOKEN` and requests no OIDC credentials, so the binding needs no external
+trust change. Publication starts from the branch push, not a tag-triggered run.
 `rebase/tests/auto_version.rs` drives the bump script itself, and
 `rebase/tests/version_release_workflows.rs` holds both workflows' triggers and
-path filters.
+path filters and the release job's Environment binding.
 
 ```mermaid
 flowchart LR
@@ -508,7 +513,8 @@ flowchart LR
     B -- behind --> E[job fails: downgrade]
     C --> F[merge to Develop]
     D --> F
-    F --> G{tag v-version exists?}
+    F --> P[production Environment: Develop only]
+    P --> G{release v-version exists?}
     G -- no --> H[cut tag + GitHub release]
     G -- yes --> I[no-op]
 ```

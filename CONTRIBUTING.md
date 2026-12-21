@@ -126,8 +126,11 @@ CI adds seven gates `quality.sh` cannot run locally:
   `./scripts/auto-version.sh rebase/Cargo.toml <base-version> Cargo.lock`.
   `.github/workflows/release.yml` is the other half and runs after the merge,
   not on the PR: a push to `Develop` touching `rebase/Cargo.toml` cuts tag
-  `v<version>` and a GitHub release when neither exists yet, so a re-run is a
-  no-op. `rebase/tests/auto_version.rs` and
+  `v<version>` and a GitHub release, recovering an existing tag without a release
+  and skipping an existing release. The `release` job binds to the `production`
+  Environment's `Develop`-only branch policy, with no required reviewer or wait
+  timer. Publishing uses `GITHUB_TOKEN` without OIDC credentials; creating the
+  tag stays inside the branch-triggered job. `rebase/tests/auto_version.rs` and
   `rebase/tests/version_release_workflows.rs` hold both halves.
 
 Every workflow that triggers on `pull_request` declares a `concurrency:` group

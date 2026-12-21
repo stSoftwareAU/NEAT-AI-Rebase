@@ -14,7 +14,11 @@
 # earlier run left behind. Any failure fails the job and files a triage issue:
 # a release that could not be cut must never look green.
 #
-# `rebase/tests/version_release_workflows.rs` holds the trigger and the path.
+# The `production` Environment applies its Develop-only branch policy to the
+# release job. Publishing uses GITHUB_TOKEN, not OIDC; no external trust change
+# is needed, and the push remains a branch event even when the job creates a tag.
+#
+# `rebase/tests/version_release_workflows.rs` holds the trigger, path and binding.
 name: Release (semver tag)
 
 on:
@@ -38,6 +42,7 @@ concurrency:
 jobs:
   release:
     name: Tag and release on version bump
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
