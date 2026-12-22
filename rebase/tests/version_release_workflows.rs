@@ -1,5 +1,6 @@
 //! The version gate and the release job must fire on the events and the files
-//! they are meant to watch (Issue #106).
+//! they are meant to watch (Issue #106). The release job also binds to the
+//! default-branch-only `production` Environment (Issue #170).
 //!
 //! `version-increment.yml` bumps `rebase/Cargo.toml` on a pull request that
 //! changes gated source; `release.yml` cuts the `v<semver>` tag once that bump
@@ -64,46 +65,64 @@ fn unquote(entry: &str) -> String {
     entry.trim().trim_matches(['"', '\'']).to_string()
 }
 
-/// The `on:` block, as `(trigger name, the lines nested under it)` pairs.
-///
-/// Reads the mapping keys nested one level under `on:`, skipping blank lines
-/// and comments and stopping at the next top-level key. Panics when `on:` is
-/// absent: a workflow with no trigger block is a real failure, not a vacuous
-/// pass.
-fn trigger_sections(workflow: &str) -> Vec<(String, Vec<&str>)> {
-    let mut lines = workflow.lines().skip_while(|line| line.trim_end() != "on:");
-    lines.next().expect("workflow declares an `on:` block");
+struct Section<'a> {
+    name: String,
+    value: &'a str,
+    lines: Vec<&'a str>,
+}
 
-    let mut sections: Vec<(String, Vec<&str>)> = Vec::new();
-    let mut trigger_indent = None;
+/// Immediate entries of a block mapping; nested scalars stay inside their entry.
+/// Unsupported mapping layouts fail closed rather than passing unseen input.
+fn mapping_entries<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Section<'a>> {
+    let mut sections: Vec<Section<'a>> = Vec::new();
+    let mut entry_indent = None;
     for line in lines {
         let trimmed = line.trim_start();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         let indent = line.len() - trimmed.len();
-        if indent == 0 {
-            break; // next top-level key — the `on:` block is finished.
+        let depth = *entry_indent.get_or_insert(indent);
+        if indent < depth {
+            break;
         }
-        let depth = *trigger_indent.get_or_insert(indent);
         if indent == depth {
-            if let Some((name, _)) = trimmed.split_once(':') {
-                sections.push((name.to_string(), Vec::new()));
-            }
+            let (name, value) = trimmed.split_once(':').expect("block mapping entry");
+            sections.push(Section {
+                name: unquote(name),
+                value: value.trim(),
+                lines: Vec::new(),
+            });
             continue;
         }
-        if let Some((_, block)) = sections.last_mut() {
-            block.push(line);
-        }
+        sections
+            .last_mut()
+            .expect("parent mapping entry")
+            .lines
+            .push(line);
     }
     sections
 }
 
+/// A top-level block mapping. A missing block is a failure, never a skipped check.
+fn workflow_mapping<'a>(workflow: &'a str, key: &str) -> Vec<Section<'a>> {
+    let header = format!("{key}:");
+    let mut lines = workflow
+        .lines()
+        .skip_while(|line| line.trim_end() != header);
+    lines
+        .next()
+        .unwrap_or_else(|| panic!("workflow declares `{key}:`"));
+    mapping_entries(lines.take_while(|line| {
+        line.trim().is_empty() || line.trim_start().starts_with('#') || line.starts_with(' ')
+    }))
+}
+
 /// The trigger names of a workflow's `on:` block.
 fn trigger_names(workflow: &str) -> Vec<String> {
-    trigger_sections(workflow)
+    workflow_mapping(workflow, "on")
         .into_iter()
-        .map(|(name, _)| name)
+        .map(|section| section.name)
         .collect()
 }
 
@@ -112,11 +131,53 @@ fn trigger_names(workflow: &str) -> Vec<String> {
 /// Panics when the trigger is absent: a workflow that does not declare the
 /// trigger under test is a real failure, not a vacuous pass.
 fn trigger_block<'a>(workflow: &'a str, trigger: &str) -> Vec<&'a str> {
-    trigger_sections(workflow)
+    workflow_mapping(workflow, "on")
         .into_iter()
-        .find(|(name, _)| name == trigger)
+        .find(|section| section.name == trigger)
         .unwrap_or_else(|| panic!("workflow declares an `on: {trigger}:` trigger"))
-        .1
+        .lines
+}
+
+/// Literal YAML strings, optionally quoted or followed by a YAML comment.
+/// Expressions, flow mappings and block scalars are unsupported and fail closed.
+fn scalar_is(value: &str, expected: &str) -> bool {
+    [
+        expected.to_string(),
+        format!("'{expected}'"),
+        format!("\"{expected}\""),
+    ]
+    .iter()
+    .any(|literal| {
+        value.strip_prefix(literal).is_some_and(|rest| {
+            rest.is_empty()
+                || (rest.starts_with(char::is_whitespace) && rest.trim_start().starts_with('#'))
+        })
+    })
+}
+
+fn validate_release_environment(workflow: &str) -> Result<(), &'static str> {
+    let jobs = workflow_mapping(workflow, "jobs");
+    let release = jobs
+        .iter()
+        .find(|job| job.name == "release")
+        .ok_or("release job is missing")?;
+    let fields = mapping_entries(release.lines.iter().copied());
+    let binding = fields.iter().find(|field| field.name == "environment");
+    let name = binding.and_then(|binding| {
+        if binding.value.is_empty() || binding.value.starts_with('#') {
+            mapping_entries(binding.lines.iter().copied())
+                .into_iter()
+                .find(|field| field.name == "name")
+                .map(|field| field.value)
+        } else {
+            Some(binding.value)
+        }
+    });
+    if name.is_some_and(|name| scalar_is(name, "production")) {
+        Ok(())
+    } else {
+        Err("release job must bind to the production Environment")
+    }
 }
 
 /// The `<key>:` list inside a trigger block, in either the flow form
@@ -287,12 +348,97 @@ fn release_cuts_tags_on_pushes_to_develop() {
         matches_any(&branches, "Develop"),
         "release.yml push branches {branches:?} do not include Develop"
     );
-    for elsewhere in ["milestone/rebase-v1", "issue-106-version-gate"] {
+    for elsewhere in ["main", "milestone/rebase-v1", "issue-106-version-gate"] {
         assert!(
             !matches_any(&branches, elsewhere),
             "release.yml push branches {branches:?} would tag a release from {elsewhere}"
         );
     }
+}
+
+#[test]
+fn release_publication_is_not_triggered_by_tags() {
+    let workflow = workflow_text("release.yml");
+    assert_eq!(trigger_names(&workflow), vec!["push"]);
+    let block = trigger_block(&workflow, "push");
+    let filters = mapping_entries(block.into_iter());
+    assert_eq!(
+        filters
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["branches", "paths"],
+        "a branch-only Environment cannot accept a tag-triggered release"
+    );
+}
+
+#[test]
+fn release_job_binds_to_the_production_environment() {
+    assert_eq!(
+        validate_release_environment(&workflow_text("release.yml")),
+        Ok(())
+    );
+}
+
+#[test]
+fn production_binding_accepts_literal_and_named_environment_forms() {
+    for binding in [
+        "    environment: production\n",
+        "    environment: 'production' # branch policy\n",
+        "    environment: \"production\"\n",
+        "    environment:\n      name: production\n",
+        "    environment: # branch policy\n      # named Environment\n      'name': 'production'\n      url: https://example.com\n",
+    ] {
+        let workflow = format!(
+            "jobs:\n  notify:\n    environment: staging\n  'release':\n{binding}    runs-on: ubuntu-latest\n"
+        );
+        assert_eq!(validate_release_environment(&workflow), Ok(()), "{binding}");
+        // YAML indentation is structural, not a fixed column count.
+        let indented = workflow
+            .lines()
+            .map(|line| format!("  {line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            validate_release_environment(&indented.replacen("  jobs:", "jobs:", 1)),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn production_binding_rejects_missing_wrong_and_misplaced_environments() {
+    for binding in [
+        "",
+        "    environment: staging\n",
+        "    environment: production-preview\n",
+        "    environment: 'production # staging'\n",
+        "    environment:\n      name: staging\n",
+        "    environment:\n      url: https://example.com\n",
+        "    # environment: production\n",
+        "    steps:\n      - name: environment look-alike\n        env:\n          environment: production\n        run: |\n          echo deployment\n          environment: production\n",
+        // Unsupported forms must not be mistaken for a verified literal binding.
+        "    environment: ${{ vars.ENVIRONMENT }}\n",
+        "    environment: {name: production}\n",
+    ] {
+        let workflow = format!(
+            "jobs:\n  release:\n    runs-on: ubuntu-latest\n{binding}  notify:\n    environment: production\n"
+        );
+        assert_eq!(
+            validate_release_environment(&workflow),
+            Err("release job must bind to the production Environment"),
+            "{binding}"
+        );
+    }
+    assert_eq!(
+        validate_release_environment("jobs:\n  notify:\n    environment: production\n"),
+        Err("release job is missing")
+    );
+}
+
+#[test]
+#[should_panic(expected = "workflow declares `jobs:`")]
+fn production_binding_refuses_an_unreadable_job_mapping() {
+    validate_release_environment("jobs: {release: {environment: production}}\n").unwrap();
 }
 
 #[test]
