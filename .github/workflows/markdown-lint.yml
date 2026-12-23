@@ -75,4 +75,4 @@ jobs:
       # Checks out without persisted credentials (the linter reads the
       # checkout and nothing else), sets up an exact patched Node and runs the
       # pinned markdownlint-cli2.
-      - uses: stSoftwareAU/NEAT-AI-core/.github/actions/markdown-lint@ed07dd6049a9a8a080e7cbf712a879c1082f6478 # Develop
+      - uses: stSoftwareAU/NEAT-AI-core/.github/actions/markdown-lint@Develop
