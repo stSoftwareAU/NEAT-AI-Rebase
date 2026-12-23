@@ -75,4 +75,7 @@ jobs:
       # Checks out without persisted credentials (the linter reads the
       # checkout and nothing else), sets up an exact patched Node and runs the
       # pinned markdownlint-cli2.
-      - uses: stSoftwareAU/NEAT-AI-core/.github/actions/markdown-lint@Develop
+      # Semgrep's mutable-action-tag rule asks for a commit SHA; this one
+      # reference follows core's review-protected Develop by design
+      # (NEAT-AI-core#1079), so the rule is suppressed on this line only.
+      - uses: stSoftwareAU/NEAT-AI-core/.github/actions/markdown-lint@Develop # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
