@@ -2,9 +2,15 @@
 #
 # Runs the same `markdownlint-cli2` the repository already configures in
 # `.markdownlint-cli2.jsonc` (globs, ignores and rule set all come from that
-# file, so CI and a local run cannot drift). Third-party actions are pinned to
-# 40-character commit SHAs, matching `ci.yml`, and the linter itself is pinned
-# to an exact npm version so a hijacked release cannot execute here.
+# file, so CI and a local run cannot drift).
+#
+# The checkout, the Node pin and the exact markdownlint-cli2 install live in
+# NEAT-AI-core's composite action `.github/actions/markdown-lint`, which every
+# NEAT-AI repository calls from its own job (NEAT-AI-core#1079), so the job
+# key and its required status check stay this repository's. Inside the action
+# every third-party action stays pinned to a 40-character commit SHA and the
+# linter to an exact npm version. The action itself is followed at `@Develop`
+# so that a bump is one change in core; core's Develop is protected by review.
 name: Markdown Lint
 
 on:
@@ -66,22 +72,7 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      # The linter reads the checkout and nothing else — no fetch, no push —
-      # so no git credential needs to survive this step.
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "lts/*"
-
-      - name: Install markdownlint-cli2
-        # Exact version, not a range: an unpinned `npm install -g` would let a
-        # future release change what this gate enforces without a diff.
-        run: npm install -g markdownlint-cli2@0.23.2
-
-      - name: Run markdownlint-cli2
-        run: markdownlint-cli2
+      # Checks out without persisted credentials (the linter reads the
+      # checkout and nothing else), sets up an exact patched Node and runs the
+      # pinned markdownlint-cli2.
+      - uses: stSoftwareAU/NEAT-AI-core/.github/actions/markdown-lint@Develop
