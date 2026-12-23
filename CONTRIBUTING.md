@@ -72,9 +72,11 @@ CI adds seven gates `quality.sh` cannot run locally:
   is genuinely inapplicable, allow that one ID with `allow-ghsas` in the
   workflow and say why in the PR description.
 * `.github/workflows/markdown-lint.yml` runs `markdownlint-cli2` over every
-  Markdown file and fails on any violation. It needs no configuration flags —
-  the globs, ignores and rule set all live in `.markdownlint-cli2.jsonc`, so
-  `npx markdownlint-cli2@0.23.2` reproduces the CI result exactly. Every PR is
+  Markdown file and fails on any violation, through NEAT-AI-core's shared
+  Markdown lint action, pinned to a core commit SHA (NEAT-AI-core#1079). It
+  needs no configuration flags — the globs, ignores and rule set all live in
+  `.markdownlint-cli2.jsonc`, so `npx markdownlint-cli2@0.23.3` reproduces the
+  CI result exactly. Every PR is
   linted, including the sub-issue PRs that target a shared `milestone/<slug>`
   branch: the filter lists `milestone/*` alongside `*`, because a workflow glob
   `*` stops at a `/`. It has no `push:` trigger: as a required status check it
