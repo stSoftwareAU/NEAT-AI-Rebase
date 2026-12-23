@@ -22,6 +22,13 @@
 # the repository's own security-updates setting, not by this limit — the two are
 # separate switches, which is why disabling version updates here does not
 # disable the alerting this file is committed for.
+#
+# The `github-actions` entry keeps the family's shared Markdown lint current
+# (NEAT-AI-core#1081). `.github/workflows/markdown-lint.yml` pins NEAT-AI-core's
+# lint action to a core commit SHA with the core release that SHA is in a
+# trailing comment; the updater rewrites both when core publishes a newer
+# release. It is allowed only NEAT-AI-core, so the other actions keep their
+# existing pins.
 version: 2
 
 updates:
@@ -45,3 +52,20 @@ updates:
       default-days: 7
     # Version updates stay with the quarantined workflow — see the note above.
     open-pull-requests-limit: 0
+
+  - package-ecosystem: "github-actions"
+    # `/` is where the updater looks for `.github/workflows/`.
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    allow:
+      - dependency-name: "stSoftwareAU/NEAT-AI-core*"
+    # Wait seven days before proposing a newer release; Dependabot ignores the
+    # cooldown for security updates.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci"
