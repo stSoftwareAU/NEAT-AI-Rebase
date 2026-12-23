@@ -262,6 +262,14 @@ security updates are a separate repository switch and are not governed by that
 limit. `rebase/tests/dependabot_config.rs` holds both halves, so the
 configuration cannot be dropped or quietly turned into a competing bumper.
 
+The same file's `github-actions` entry keeps the family's shared Markdown lint
+current (NEAT-AI-core#1081). `markdown-lint.yml` pins NEAT-AI-core's lint
+action to a core commit SHA whose trailing comment names the core release that
+SHA is (`# v0.47.15`), so Dependabot moves both to each new core release
+instead of someone editing the SHA by hand. The entry is allowed only
+`stSoftwareAU/NEAT-AI-core*`, runs weekly and waits a seven-day cooldown, and
+`rebase/tests/dependabot_config.rs` holds that too.
+
 ## Rust build output ownership
 
 `scripts/cargo-build-cleanup.sh` is also owned by NEAT-AI-core and copied

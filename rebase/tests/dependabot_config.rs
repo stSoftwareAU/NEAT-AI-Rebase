@@ -17,6 +17,10 @@
 //! freshly published version in through the door that gate exists to hold, so
 //! the cargo entry pins `open-pull-requests-limit: 0`. These tests read the
 //! committed configuration and assert both halves.
+//!
+//! The `github-actions` entry moves only NEAT-AI-core's shared Markdown lint
+//! pin, whose trailing comment names the core release it is
+//! (NEAT-AI-core#1081); the tests hold that entry and that comment's shape.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -63,6 +67,8 @@ fn update_entries(config: &str) -> Vec<BTreeMap<String, String>> {
     let mut entries: Vec<BTreeMap<String, String>> = Vec::new();
     let mut parents: Vec<(usize, String)> = Vec::new();
     let mut in_updates = false;
+    // Column of the `- ` that opens each `updates:` entry.
+    let mut entry_indent: Option<usize> = None;
 
     for line in config.lines() {
         let trimmed = line.trim();
@@ -75,6 +81,7 @@ fn update_entries(config: &str) -> Vec<BTreeMap<String, String>> {
             // A new top-level key ends whatever block was being read.
             in_updates = trimmed == "updates:";
             parents.clear();
+            entry_indent = None;
             continue;
         }
         if !in_updates {
@@ -82,13 +89,17 @@ fn update_entries(config: &str) -> Vec<BTreeMap<String, String>> {
         }
 
         // `- package-ecosystem: "cargo"` opens an entry and carries its first
-        // key; the entry's remaining keys sit two columns further in.
+        // key; the entry's remaining keys sit two columns further in. A `- `
+        // nested deeper (an `allow:` item) is a list item inside the current
+        // entry, read as its parent's key: `allow.dependency-name`.
         let (indent, trimmed) = match trimmed.strip_prefix("- ") {
-            Some(rest) => {
+            Some(rest) if entry_indent.is_none_or(|entry| indent <= entry) => {
+                entry_indent = Some(indent);
                 entries.push(BTreeMap::new());
                 parents.clear();
                 (indent + 2, rest.trim())
             }
+            Some(rest) => (indent + 2, rest.trim()),
             None => (indent, trimmed),
         };
 
@@ -185,6 +196,96 @@ fn cargo_updates_wait_out_a_publish_age_cooldown() {
         days >= 7,
         "a newly published version can be malicious or unstable; Dependabot must hold \
          it for at least 7 days, found {days}"
+    );
+}
+
+#[test]
+fn dependabot_moves_only_the_neat_ai_core_action_pins() {
+    // `markdown-lint.yml` pins NEAT-AI-core's shared lint action to a core
+    // commit with the release it is in a trailing comment; the github-actions
+    // updater moves both to each new core release (NEAT-AI-core#1081).
+    let config = dependabot_config();
+    let actions = ecosystem_entry(&config, "github-actions")
+        .expect("`.github/dependabot.yml` registers the github-actions ecosystem");
+
+    assert_eq!(
+        actions.get("directory").map(String::as_str),
+        Some("/"),
+        "the updater finds `.github/workflows/` from the repository root"
+    );
+    assert_eq!(
+        actions.get("schedule.interval").map(String::as_str),
+        Some("weekly")
+    );
+    assert_eq!(
+        actions.get("allow.dependency-name").map(String::as_str),
+        Some("stSoftwareAU/NEAT-AI-core*"),
+        "only NEAT-AI-core's actions are moved; the other pins stay as they are"
+    );
+    let days: u32 = actions
+        .get("cooldown.default-days")
+        .expect("the github-actions entry sets a `cooldown` publish-age window")
+        .parse()
+        .expect("`cooldown.default-days` is a whole number of days");
+    assert!(
+        days >= 7,
+        "found a {days}-day cooldown; at least 7 is required"
+    );
+}
+
+#[test]
+fn the_markdown_lint_pin_names_the_core_release_it_is() {
+    // Dependabot only rewrites a SHA pin whose trailing comment is a version
+    // tag, so the pin must carry `# vX.Y.Z`, not a branch and date.
+    let path = repo_root().join(".github/workflows/markdown-lint.yml");
+    let workflow = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{} must be committed: {error}", path.display()));
+    let pin = workflow
+        .lines()
+        .find(|line| line.contains("NEAT-AI-core/.github/actions/markdown-lint@"))
+        .expect("markdown-lint.yml calls NEAT-AI-core's shared Markdown lint");
+    let (uses, comment) = pin
+        .split_once('#')
+        .expect("the pin carries a trailing comment naming the core release");
+    let sha = uses.trim().rsplit_once('@').expect("pinned with @").1;
+    assert!(
+        sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+        "the pin is a full commit SHA, found {sha:?}"
+    );
+    let version = comment
+        .trim()
+        .strip_prefix('v')
+        .unwrap_or_else(|| panic!("the comment is a `vX.Y.Z` tag, found {comment:?}"));
+    let parts: Vec<&str> = version.split('.').collect();
+    assert!(
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
+        "the comment is a `vX.Y.Z` tag, found {comment:?}"
+    );
+}
+
+#[test]
+fn an_allow_list_item_stays_inside_its_entry() {
+    let config = "version: 2\n\
+                  \n\
+                  updates:\n\
+                  \x20 - package-ecosystem: \"github-actions\"\n\
+                  \x20   allow:\n\
+                  \x20     - dependency-name: \"stSoftwareAU/NEAT-AI-core*\"\n\
+                  \x20   cooldown:\n\
+                  \x20     default-days: 7\n";
+
+    let entries = update_entries(config);
+    assert_eq!(entries.len(), 1, "an `allow:` item is not a new entry");
+    assert_eq!(
+        entries[0].get("allow.dependency-name").map(String::as_str),
+        Some("stSoftwareAU/NEAT-AI-core*")
+    );
+    assert_eq!(
+        entries[0].get("cooldown.default-days").map(String::as_str),
+        Some("7")
     );
 }
 

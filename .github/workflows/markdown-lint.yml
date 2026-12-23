@@ -77,6 +77,7 @@ jobs:
       # it checks out without persisted credentials (the linter reads the
       # checkout and nothing else), sets up an exact patched Node and runs the
       # pinned markdownlint-cli2. It is pinned to a core commit because the
-      # organisation requires SHA-pinned actions; moving the lint forward
-      # means moving this SHA.
-      - uses: stSoftwareAU/NEAT-AI-core/.github/actions/markdown-lint@ed07dd6049a9a8a080e7cbf712a879c1082f6478 # NEAT-AI-core Develop 2026-12-23
+      # organisation requires SHA-pinned actions. The trailing comment names
+      # the core release that SHA is, so Dependabot moves both to each new
+      # core release (NEAT-AI-core#1081).
+      - uses: stSoftwareAU/NEAT-AI-core/.github/actions/markdown-lint@ed07dd6049a9a8a080e7cbf712a879c1082f6478 # v0.47.15
