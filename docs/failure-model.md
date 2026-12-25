@@ -76,8 +76,9 @@ carries on without it:
 * a Forest patch whose root is a bare leaf, or which carries a non-finite
   value;
 * an anchor the walk cannot resolve — an output squash that is neither additive
-  nor linear in any one source, or a clamp that selects between two neurons so
-  no single branch carries the correction;
+  nor linear in any one source, a clamp that selects between two neurons so no
+  single branch carries the correction, or a point-wise squash behind a clamp
+  other than `IDENTITY` or `HARD_TANH` (itself a clamp on its own sum);
 * an Ockham removal whose target is not hidden, is behind a typed synapse, or
   feeds an aggregate neighbour, so the bias fold is not a sum — and the same
   for any hidden neuron the removal leaves without an inward synapse, which

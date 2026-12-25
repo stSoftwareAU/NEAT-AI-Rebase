@@ -398,8 +398,10 @@ pub struct Anchor {
 /// correction there is worth at the output.
 ///
 /// A point-wise or `IF` output is its own anchor. A `MINIMUM`/`MAXIMUM` clamp
-/// is walked past onto the one source it selects, multiplying the gain; the
-/// walk fails closed wherever the choice is ambiguous or not additive.
+/// is walked past onto the one source it selects, multiplying the gain. A
+/// `HARD_TANH` behind it clamps its own sum to `[-1, 1]`, so it is an anchor
+/// too and keeps its squash. The walk fails closed wherever the choice is
+/// ambiguous or not additive.
 ///
 /// # Errors
 ///
@@ -477,8 +479,10 @@ pub fn resolve_anchor(
         }
         // A point-wise squash at the output is the case Forests measures its
         // residuals in, so a correction is additive there. Behind a clamp that
-        // space was never measured, so refuse.
-        if depth == 0 {
+        // space was never measured, so refuse. `HARD_TANH` is the exception: it
+        // is `clamp(sum, -1, 1)`, one more clamp on a sum that takes the
+        // correction as an IDENTITY's does.
+        if depth == 0 || squash == SquashType::HardTanh {
             return Ok(Anchor { uuid, gain, squash });
         }
         return Err(GraftHelperError::NoAnchor(format!(
@@ -961,6 +965,63 @@ mod tests {
         let mut c = clamped_output_creature();
         c.neurons.last_mut().unwrap().squash = Some(squash.to_string());
         c
+    }
+
+    /// `clamped_output_creature` with `squash` on the body behind the clamp.
+    fn creature_with_body_squash(squash: &str) -> CreatureExport {
+        let mut c = clamped_output_creature();
+        let body = c.neurons.iter_mut().find(|n| n.uuid == "body").unwrap();
+        body.squash = Some(squash.to_string());
+        c
+    }
+
+    #[test]
+    fn a_hard_tanh_behind_a_clamp_takes_the_correction_in_its_sum() {
+        let parent = creature_with_body_squash("HARD_TANH");
+        let unclamped = creature_with_body_squash("IDENTITY");
+        let out = applied(&stump_patch(), &parent);
+        validate_source_creature(&out).unwrap();
+        let body = out.neurons.iter().find(|n| n.uuid == "body").unwrap();
+        assert_eq!(body.squash.as_deref(), Some("HARD_TANH"));
+
+        // The body's sum is read from the same graft on an IDENTITY body whose
+        // clamp is lifted, then clamped by hand.
+        let lift = |mut c: CreatureExport| {
+            c.neurons.last_mut().unwrap().squash = Some("IDENTITY".into());
+            c.synapses
+                .retain(|s| s.to_uuid != "output-0" || s.from_uuid == "body");
+            c
+        };
+        let mut sum_net = compile_creature(&lift(applied(&stump_patch(), &unclamped))).unwrap();
+        let mut net = compile_creature(&lift(out)).unwrap();
+        let mut parent_net = compile_creature(&lift(parent)).unwrap();
+        let gain = resolve_anchor(&unclamped, "output-0").unwrap().gain as f32;
+        let (mut moved, mut held) = (0, 0);
+        for i in -20..=20 {
+            for x1 in [-1.0_f32, 0.0, 0.4, 0.6, 1.0] {
+                let x = [i as f32 / 10.0, x1];
+                let sum = sum_net.activate(&x, 1)[0] / gain;
+                let got = net.activate(&x, 1)[0];
+                assert!((got - gain * sum.clamp(-1.0, 1.0)).abs() < 1e-5, "{x:?}");
+                if (got - parent_net.activate(&x, 1)[0]).abs() > 1e-6 {
+                    moved += 1;
+                } else if sum.abs() > 1.0 {
+                    held += 1;
+                }
+            }
+        }
+        assert!(moved > 0 && held > 0, "moved {moved}, held {held}");
+    }
+
+    #[test]
+    fn other_squashes_behind_a_clamp_are_still_refused() {
+        for squash in ["TANH", "LOGISTIC", "RELU"] {
+            let refused = resolve_anchor(&creature_with_body_squash(squash), "output-0");
+            let Err(GraftHelperError::NoAnchor(why)) = refused else {
+                panic!("{squash} took a graft: {:?}", refused.map(|a| a.uuid));
+            };
+            assert!(why.contains(&format!("squashes with `{squash}`")), "{why}");
+        }
     }
 
     #[test]
