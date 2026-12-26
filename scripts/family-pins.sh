@@ -19,6 +19,11 @@
 #     credential is needed) and ignores pre-release tags such as `v1.0.0-rc1`;
 #   * rewrites the pin in place when the remote carries a newer release, and
 #     runs `cargo update --package <dep>` so `Cargo.lock` follows;
+#   * holds every crates.io version that update newly locked to the newest one
+#     published at least 24 hours ago. The family's own pins are never held:
+#     a fix released a minute ago is picked up now. When the family release
+#     itself requires a crate younger than that, no older version resolves, so
+#     the pin still moves and a warning names the crate;
 #   * prints one stderr line per pin moved and nothing on stdout.
 #
 # It is idempotent: a pin already on the newest release is left byte-for-byte
@@ -26,15 +31,26 @@
 #
 # Usage:
 #   family-pins.sh [--manifest FILE]... [-h|--help]
+#   family-pins.sh --hold-fresh BASELINE_LOCK
 #
 #   --manifest FILE  Scan FILE instead of the manifests discovered from the
 #                    repository root. Repeatable.
+#   --hold-fresh BASELINE_LOCK
+#                    Move no pin. Hold the crates.io versions Cargo.lock has and
+#                    BASELINE_LOCK (its copy from before a bump) has not, as
+#                    above, and exit 1 when one cannot be held.
+#
+# Environment:
+#   VIBE_BUMP_QUARANTINE_HOURS  hours a crates.io version must have been public
+#                               (default 24; 0 switches the hold off)
+#   FAMILY_PINS_INDEX_URL       sparse index read for publish times
+#                               (default https://index.crates.io)
 #
 # Exit codes:
 #   0  every family pin is on the newest release (moved, or already there)
 #   1  a remote could not be listed, a manifest could not be rewritten, or
 #      `cargo update` failed — the run fails loud rather than leaving a pin
-#      silently stale
+#      silently stale — or a publish time could not be read
 #   2  usage error
 set -euo pipefail
 
@@ -237,12 +253,125 @@ _fp_rewrite_tag() {
   return 0
 }
 
+# --- hold newly locked crates.io versions back until they are 24 hours old ---
+
+# `<name> <version>` for every crates.io package in lockfile $1, sorted. A path
+# or git package (the family's own crates) has no publish time and no hold.
+_fp_registry_packages() {
+  [[ -f "$1" ]] || return 0
+  awk '
+    /^\[\[package\]\]/ { name = ""; version = "" }
+    /^name = / { name = $3; gsub(/"/, "", name) }
+    /^version = / { version = $3; gsub(/"/, "", version) }
+    /^source = "registry\+/ { print name, version }
+  ' "$1" | LC_ALL=C sort -u
+}
+
+# Crate $1's index records, one `<version> <published> <yanked>` line per
+# version, into _FP_VERSIONS. Non-zero when the index could not be read.
+_fp_crate_versions() {
+  local name="$1" lower path body
+  _FP_VERSIONS=""
+  [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  lower="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
+  case "${#lower}" in
+    1) path="1/$lower" ;;
+    2) path="2/$lower" ;;
+    3) path="3/${lower:0:1}/$lower" ;;
+    *) path="${lower:0:2}/${lower:2:2}/$lower" ;;
+  esac
+  body="$(curl --fail --silent --show-error --max-time 30 --retry 3 \
+    "${FAMILY_PINS_INDEX_URL:-https://index.crates.io}/$path")" || return 1
+  _FP_VERSIONS="$(printf '%s\n' "$body" | awk '
+    function field(key,   rest) {
+      if (!match($0, "\"" key "\":\"?")) return "unknown"
+      rest = substr($0, RSTART + RLENGTH)
+      match(rest, /^[^",}]*/)
+      return substr(rest, 1, RLENGTH)
+    }
+    { print field("vers"), field("pubtime"), field("yanked") }
+  ')"
+  [[ -n "$_FP_VERSIONS" ]]
+}
+
+# The part of version $1 a caret requirement keeps: 1.2.3 → 1, 0.4.2 → 0.4.
+_fp_compat() {
+  local major minor patch
+  IFS=. read -r major minor patch <<<"${1%%[-+]*}"
+  if [[ "$major" != 0 ]]; then
+    printf '%s\n' "$major"
+  elif [[ "$minor" != 0 ]]; then
+    printf '0.%s\n' "$minor"
+  else
+    printf '0.0.%s\n' "$patch"
+  fi
+}
+
+# Hold every crates.io version Cargo.lock has and lockfile $1 has not to the
+# newest compatible one cargo accepts that is outside the window. The crates no
+# older version satisfies are left in _FP_UNHELD, one per line. Holding one
+# crate can lock another, so it runs until a pass holds nothing.
+_fp_hold_fresh() {
+  local baseline="$1" lock="$REPO_ROOT/Cargo.lock" hours cutoff epoch
+  local pass held name version published older stamp yanked i
+  local -a candidates
+  _FP_UNHELD=""
+  hours="${VIBE_BUMP_QUARANTINE_HOURS:-24}"
+  [[ "$hours" =~ ^[0-9]+$ ]] ||
+    _fp_die "VIBE_BUMP_QUARANTINE_HOURS must be a whole number of hours, got '$hours'"
+  ((10#$hours > 0)) || return 0
+  epoch=$(($(date +%s) - 10#$hours * 3600))
+  # GNU date, then BSD date. Index stamps are UTC in this one shape, so a
+  # string comparison orders them.
+  cutoff="$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null ||
+    date -u -r "$epoch" +%Y-%m-%dT%H:%M:%SZ)"
+  for ((pass = 1; pass <= 10; pass++)); do
+    held=0
+    while read -r name version; do
+      [[ -n "$name" ]] || continue
+      if printf '%s' "$_FP_UNHELD" | grep -qxF -- "$name $version"; then continue; fi
+      _fp_crate_versions "$name" ||
+        _fp_die "cannot read when $name $version was published — not locking a version of unknown age"
+      published="$(printf '%s\n' "$_FP_VERSIONS" | awk -v v="$version" '$1 == v { print $2 }')"
+      if [[ "$published" =~ ^[0-9]{4}-.*Z$ && ! "$published" > "$cutoff" ]]; then continue; fi
+
+      candidates=()
+      while read -r older stamp yanked; do
+        [[ "$stamp" =~ ^[0-9]{4}-.*Z$ && ! "$stamp" > "$cutoff" && "$yanked" == false ]] || continue
+        [[ "$(_fp_compat "$older")" == "$(_fp_compat "$version")" ]] || continue
+        _fp_version_newer "v$version" "v$older" || continue
+        candidates+=("$older")
+      done < <(printf '%s\n' "$_FP_VERSIONS" | sort -V)
+
+      for ((i = ${#candidates[@]} - 1; i >= 0; i--)); do
+        if (cd "$REPO_ROOT" && cargo update --package "$name@$version" \
+          --precise "${candidates[i]}") </dev/null >/dev/null 2>&1; then
+          printf '[family-pins] held %s at %s (%s is under %sh old)\n' \
+            "$name" "${candidates[i]}" "$version" "$hours" >&2
+          held=1
+          break
+        fi
+      done
+      # The lockfile just moved, so the list being walked is out of date.
+      ((held == 0)) || break
+      _FP_UNHELD+="$name $version"$'\n'
+    done < <(LC_ALL=C comm -13 <(_fp_registry_packages "$baseline") <(_fp_registry_packages "$lock"))
+    ((held == 1)) || return 0
+  done
+  _fp_die "holding back new crates.io versions did not settle after 10 passes"
+}
+
 # --- arguments ---------------------------------------------------------------
 manifests=()
+hold_baseline=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --manifest)
       manifests+=("${2:?--manifest needs a path}")
+      shift 2
+      ;;
+    --hold-fresh)
+      hold_baseline="${2:?--hold-fresh needs the lockfile from before the bump}"
       shift 2
       ;;
     -h | --help)
@@ -258,6 +387,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 REPO_ROOT="$PWD"
+if [[ -n "$hold_baseline" ]]; then
+  for file in "$hold_baseline" "$REPO_ROOT/Cargo.lock"; do
+    [[ -f "$file" ]] || { echo "lockfile not found: $file" >&2; exit 2; }
+  done
+  _fp_hold_fresh "$hold_baseline"
+  [[ -z "$_FP_UNHELD" ]] ||
+    _fp_die "published under ${VIBE_BUMP_QUARANTINE_HOURS:-24}h ago, and no older version fits: ${_FP_UNHELD//$'\n'/; }"
+  exit 0
+fi
 if ((${#manifests[@]} == 0)); then
   root_manifest="$REPO_ROOT/Cargo.toml"
   [[ -f "$root_manifest" ]] ||
@@ -346,10 +484,21 @@ fi
 # --- let Cargo.lock follow ---------------------------------------------------
 command -v cargo >/dev/null 2>&1 ||
   _fp_die "cargo not found — install the Rust toolchain from https://rustup.rs and re-run"
+lock_before="$(mktemp)"
+trap 'rm -f "$lock_before"' EXIT
+if [[ -f "$REPO_ROOT/Cargo.lock" ]]; then
+  cp "$REPO_ROOT/Cargo.lock" "$lock_before"
+fi
 for dep in "${moved_deps[@]}"; do
   if ! output="$(cd "$REPO_ROOT" && cargo update --package "$dep" 2>&1)"; then
     printf '%s\n' "$output" >&2
     _fp_die "cargo update --package $dep failed — Cargo.lock does not match the moved pin"
   fi
 done
+_fp_hold_fresh "$lock_before"
+while read -r unheld; do
+  [[ -n "$unheld" ]] || continue
+  printf '[family-pins] warning: %s was published under %sh ago; the new family release needs it, so it stays locked\n' \
+    "$unheld" "${VIBE_BUMP_QUARANTINE_HOURS:-24}" >&2
+done <<<"$_FP_UNHELD"
 printf '[family-pins] %d pin(s) moved; Cargo.lock updated\n' "$moved" >&2

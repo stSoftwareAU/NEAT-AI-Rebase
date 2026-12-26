@@ -191,8 +191,10 @@ descendant, which is the bug.
 (Issue #107), so a core release never reaches this repository unannounced. The
 pin moves only through this repository's own PRs: the family-sync step in
 `.github/workflows/version-increment.yml` runs `scripts/family-pins.sh`, which
-rewrites the tag to core's newest release and re-locks `Cargo.lock`, and the
-same job's single commit carries the moved pin and the crate-version bump. A
+rewrites the tag to core's newest release and re-locks `Cargo.lock`, and one
+commit carries the moved pin and the crate-version bump. The scripts run in a
+job that can only read the repository; the `commit` job holds the push token and
+commits the patch it is handed, so never give the first job a secret. A
 breaking core release turns that PR's CI build red, which is where it is
 handled — with `ACTIONS_PUSH` configured the sync commit is built by its own
 run, and without it by the next push to the PR, because GitHub suppresses the
