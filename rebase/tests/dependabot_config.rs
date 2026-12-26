@@ -103,12 +103,11 @@ fn update_entries(config: &str) -> Vec<BTreeMap<String, String>> {
             None => (indent, trimmed),
         };
 
-        let Some((key, value)) = trimmed.split_once(':') else {
-            continue;
-        };
         while parents.last().is_some_and(|(depth, _)| *depth >= indent) {
             parents.pop();
         }
+        // A bare list item (an `exclude:` pattern) is its parent's value.
+        let (key, value) = trimmed.split_once(':').unwrap_or(("", trimmed));
 
         let key = key.trim();
         if value.trim().is_empty() {
@@ -117,7 +116,9 @@ fn update_entries(config: &str) -> Vec<BTreeMap<String, String>> {
         }
 
         let mut path: Vec<&str> = parents.iter().map(|(_, key)| key.as_str()).collect();
-        path.push(key);
+        if !key.is_empty() {
+            path.push(key);
+        }
         let entry = entries
             .last_mut()
             .expect("a key under `updates:` belongs to a `- ` entry");
@@ -230,6 +231,12 @@ fn dependabot_moves_only_the_neat_ai_core_action_pins() {
     assert!(
         days >= 7,
         "found a {days}-day cooldown; at least 7 is required"
+    );
+    assert_eq!(
+        actions.get("cooldown.exclude").map(String::as_str),
+        Some("stSoftwareAU/*"),
+        "our own modules have no cooldown: a new release is how a fix reaches \
+         this repository (NEAT-AI-Backpropagation#261)"
     );
 }
 

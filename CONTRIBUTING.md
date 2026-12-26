@@ -267,8 +267,10 @@ current (NEAT-AI-core#1081). `markdown-lint.yml` pins NEAT-AI-core's lint
 action to a core commit SHA whose trailing comment names the core release that
 SHA is (`# v0.47.15`), so Dependabot moves both to each new core release
 instead of someone editing the SHA by hand. The entry is allowed only
-`stSoftwareAU/NEAT-AI-core*`, runs weekly and waits a seven-day cooldown, and
-`rebase/tests/dependabot_config.rs` holds that too.
+`stSoftwareAU/NEAT-AI-core*` and runs weekly with no cooldown, because a new
+release of our own modules is how a fix reaches this repository
+(NEAT-AI-Backpropagation#261). `rebase/tests/dependabot_config.rs` holds that
+too.
 
 ## Rust build output ownership
 
