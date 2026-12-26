@@ -5,12 +5,9 @@
 # to a 40-character commit SHA, matching `ci.yml` and `gitleaks.yml`, so a
 # hijacked tag cannot execute here.
 #
-# `SEMGREP_APP_TOKEN` is optional. When the organisation has one, findings are
-# also reported to the Semgrep AppSec Platform; when it is absent — including
-# on Dependabot pull requests, which are never given Actions secrets — the
-# variable expands to an empty string and `semgrep ci` scans with the
-# `p/default` ruleset alone. Either way the scan runs and a blocking finding
-# fails the job, so the gate never silently degrades into a no-op.
+# No `SEMGREP_APP_TOKEN`: `semgrep ci` refuses `--config` when that token is
+# set, so configuring the secret would stop the scan. Every pull request is
+# scanned with the `p/default` ruleset and a blocking finding fails the job.
 name: Semgrep
 
 on:
@@ -87,6 +84,4 @@ jobs:
           persist-credentials: false
 
       - name: Semgrep scan
-        env:
-          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
         run: semgrep ci --config p/default

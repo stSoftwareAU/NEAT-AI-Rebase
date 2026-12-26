@@ -1,7 +1,7 @@
 # Family-sync and auto-increment `rebase/Cargo.toml` when gated paths change on
 # a PR (Issues #106, #107).
 #
-# Two things happen here, in one job and one commit (Issue #107):
+# Two things happen here, in one commit (Issue #107):
 #
 #   1. Family sync. `scripts/runlib.sh` and `scripts/family-pins.sh` each have
 #      one home — the same path on NEAT-AI-core `Develop`. Behaviour changes are
@@ -16,6 +16,11 @@
 #      from, so it must not land at an unchanged crate version — carrying both
 #      in one commit is what guarantees that.
 #
+# The fetched helpers are code nobody here has reviewed yet, so they run in a
+# job that can only read the repository and is given no secret. A second job
+# holds the push token, runs none of them, and commits the patch the first one
+# hands over (NEAT-AI-Backpropagation#258).
+#
 # The fleet keys its rebuild off the crate version: `scripts/runlib.sh` rebuilds
 # a binary only when the version recorded beside it differs from the version in
 # the manifest. A PR that changes source without changing the version therefore
@@ -24,7 +29,7 @@
 # author remembered it:
 #
 #   head == base  → bump the patch in `rebase/Cargo.toml` and `Cargo.lock`,
-#                   then commit and push it back onto the PR branch
+#                   which the second job pushes back onto the PR branch
 #   head >  base  → this PR already bumped it; nothing to do (idempotent)
 #   head <  base  → fail loud. A downgrade reuses a version the machines have
 #                   already built, so the new binary would never install.
@@ -36,8 +41,8 @@
 #
 # `rebase/tests/version_release_workflows.rs` holds the trigger and the path
 # list; `rebase/tests/workflow_branch_filters.rs` holds the branch filter;
-# `rebase/tests/family_sync.rs` holds the family-sync order and what the
-# commit stages.
+# `rebase/tests/family_sync.rs` holds the family-sync order, what the commit
+# stages, and the split between the two jobs.
 name: Version Increment
 
 on:
@@ -83,11 +88,14 @@ jobs:
     # a required status check, so guarding here would let a fork PR merge under
     # an unchanged version — silently, and in exactly the case this gate
     # exists for. A fork PR is still evaluated; it just cannot be pushed to, so
-    # the step below fails loud and asks the author to bump it by hand.
+    # the last step below fails loud and asks the author to bump it by hand.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      changed: ${{ steps.collect.outputs.changed }}
+      version: ${{ steps.collect.outputs.version }}
 
     steps:
       - name: Checkout PR branch
@@ -98,8 +106,8 @@ jobs:
           # fork PR rather than skip it green.
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-          # The push token is never persisted into .git/config, where any later
-          # build script could read it; it is supplied per step instead.
+          # No token is persisted into .git/config, where any later build
+          # script could read it.
           persist-credentials: false
 
       # `scripts/family-pins.sh` runs `cargo update`, so the pinned toolchain is
@@ -156,7 +164,7 @@ jobs:
         run: |
           set -euo pipefail
           # Reading the base branch needs no credential on a public repository,
-          # so only the push below carries the token. A swallowed fetch would
+          # so only the push job carries the token. A swallowed fetch would
           # leave the comparison reading against nothing and look like a pass,
           # so let the failure out.
           git fetch --no-tags origin \
@@ -170,24 +178,13 @@ jobs:
           fi
           ./scripts/auto-version.sh rebase/Cargo.toml "$base" Cargo.lock
 
-      # One commit carries all three outcomes — the refreshed copies, the moved
+      # One patch carries all three outcomes — the refreshed copies, the moved
       # pin and the bump — so a moved pin can never reach the PR at an
       # unchanged crate version.
-      #
-      # `ACTIONS_PUSH` is an org-level token and matters more here than it did
-      # when this commit only moved two version strings: it now also carries a
-      # moved `neat-core` release pin and two replaced helper scripts. With only
-      # the default `GITHUB_TOKEN`, GitHub suppresses the workflow runs a pushed
-      # commit would otherwise start (the caveat `cargo-upgrade.yml` documents),
-      # so the commit becomes the PR head with no run of its own and the next
-      # push to the PR is what builds the moved pin. Configure `ACTIONS_PUSH` to
-      # have `ci.yml` gate the adopting commit itself.
-      - name: Commit and push the sync and the bump
+      - name: Collect the sync and the bump
+        id: collect
         env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           IS_SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-          PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH || secrets.GITHUB_TOKEN }}
-          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           SYNCED_PATHS=(
@@ -199,6 +196,7 @@ jobs:
           )
           if git diff --quiet -- "${SYNCED_PATHS[@]}"; then
             echo "Helpers current, pin on the latest release, version already ahead of the base branch — nothing to commit"
+            echo "changed=false" >>"$GITHUB_OUTPUT"
             exit 0
           fi
           # A fork's branch cannot be pushed to, and its token is read-only.
@@ -210,10 +208,76 @@ jobs:
             echo "then ./scripts/auto-version.sh rebase/Cargo.toml <base-version> Cargo.lock, and push the result." >&2
             exit 1
           fi
+          git diff --binary -- "${SYNCED_PATHS[@]}" >"$RUNNER_TEMP/change.patch"
+          version="$(./scripts/auto-version.sh --print rebase/Cargo.toml)"
+          {
+            echo "changed=true"
+            echo "version=${version}"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Hand the change to the commit job
+        if: steps.collect.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: version-increment
+          path: ${{ runner.temp }}/change.patch
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # Holds the push token, so it runs none of the scripts above: it takes their
+  # patch, limited to the paths the sync owns, and commits it.
+  #
+  # `ACTIONS_PUSH` is an org-level token and matters more here than it did when
+  # this commit only moved two version strings: it now also carries a moved
+  # `neat-core` release pin and replaced helper scripts. With only the default
+  # `GITHUB_TOKEN`, GitHub suppresses the workflow runs a pushed commit would
+  # otherwise start (the caveat `cargo-upgrade.yml` documents), so the commit
+  # becomes the PR head with no run of its own and the next push to the PR is
+  # what builds the moved pin. Configure `ACTIONS_PUSH` to have `ci.yml` gate
+  # the adopting commit itself.
+  commit:
+    name: Commit the sync and the bump
+    needs: version-increment
+    if: needs.version-increment.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      # The commit the patch was made from. A branch that has moved on since
+      # refuses the push, and its own newer run carries the bump.
+      - name: Checkout PR branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the patch to commit
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: version-increment
+          path: ${{ runner.temp }}/version-increment
+
+      - name: Commit and push the sync and the bump
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH || secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.version-increment.outputs.version }}
+        run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- "${SYNCED_PATHS[@]}"
-          version="$(./scripts/auto-version.sh --print rebase/Cargo.toml)"
-          git commit -m "chore: sync NEAT-AI-core helpers and set the crate version to ${version}"
+          git apply --index \
+            --include=rebase/Cargo.toml \
+            --include=Cargo.lock \
+            --include=scripts/runlib.sh \
+            --include=scripts/cargo-build-cleanup.sh \
+            --include=scripts/family-pins.sh \
+            "$RUNNER_TEMP/version-increment/change.patch"
+          git commit -m "chore: sync NEAT-AI-core helpers and set the crate version to ${VERSION}"
           git push "https://x-access-token:${PUSH_TOKEN}@github.com/${REPOSITORY}.git" \
             "HEAD:${HEAD_REF}"

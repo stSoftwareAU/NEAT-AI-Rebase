@@ -205,6 +205,49 @@ fn version_increment_commits_the_refreshed_copies_with_the_bump() {
              change would be made on the runner and thrown away"
         );
     }
+    for path in staged.split_whitespace() {
+        assert!(
+            workflow.contains(&format!("--include={path} ")),
+            "the commit job does not take {path} from the patch"
+        );
+    }
+}
+
+/// The body of top-level job `name`, comment lines dropped.
+fn job_body(workflow: &str, name: &str) -> String {
+    let header = format!("  {name}:");
+    let mut lines = workflow
+        .lines()
+        .skip_while(|line| line.trim_end() != header)
+        .skip(1)
+        .take_while(|line| line.is_empty() || line.starts_with("   ") || line.starts_with("  #"))
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .peekable();
+    assert!(
+        lines.peek().is_some(),
+        "version-increment.yml has no `{name}` job"
+    );
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// The fetched helpers are code nobody here has reviewed yet, so the job that
+/// runs them must hold nothing worth taking, and the job that can push must run
+/// none of them.
+#[test]
+fn the_job_that_runs_the_fetched_scripts_cannot_push() {
+    let workflow = read(".github/workflows/version-increment.yml");
+    let runs = job_body(&workflow, "version-increment");
+    assert!(runs.contains("./scripts/family-pins.sh"));
+    assert!(runs.contains("contents: read"));
+    assert!(!runs.contains("contents: write"), "{runs}");
+    assert!(!runs.contains("secrets."), "{runs}");
+
+    let pushes = job_body(&workflow, "commit");
+    assert!(pushes.contains("contents: write"));
+    assert!(pushes.contains("secrets.ACTIONS_PUSH"));
+    assert!(!pushes.contains("./scripts/"), "{pushes}");
+    assert!(!pushes.contains("uses: ./"), "{pushes}");
+    assert!(!pushes.contains("cargo "), "{pushes}");
 }
 
 /// Both copied helpers refuse an argument they do not know, rather than
