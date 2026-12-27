@@ -51,7 +51,9 @@ fn filter_matches(pattern: &str, branch: &str) -> bool {
 /// empty list when the key is absent: a missing filter is a real failure, not a
 /// vacuous pass.
 fn pull_request_branches(workflow: &str) -> Vec<String> {
-    let mut lines = workflow.lines();
+    let mut lines = workflow
+        .lines()
+        .skip_while(|line| line.trim() != "pull_request:");
     let branches = lines
         .find_map(|line| {
             let trimmed = line.trim_start();
@@ -296,4 +298,19 @@ fn version_increment_still_gates_develop() {
         matches_any(&filter, "Develop"),
         "version-increment.yml filter {filter:?} stopped bumping the version for PRs into Develop"
     );
+}
+
+#[test]
+fn codeql_scans_milestone_pull_requests() {
+    let filter = workflow_filter("codeql.yml");
+    for branch in [
+        "Develop",
+        "milestone/rebase-v1",
+        "milestone/producer-wiring",
+    ] {
+        assert!(
+            matches_any(&filter, branch),
+            "codeql.yml filter {filter:?} does not scan PRs into {branch}"
+        );
+    }
 }
