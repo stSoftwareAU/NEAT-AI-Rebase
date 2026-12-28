@@ -55,7 +55,9 @@ CI adds seven gates `quality.sh` cannot run locally:
   `/`. Rotate anything it flags — rewriting the branch alone does not un-leak
   a credential.
 * `.github/workflows/semgrep.yml` runs the Semgrep `p/default` static-analysis
-  ruleset over the PR and fails on any blocking finding. Every PR is scanned,
+  ruleset over the whole repository and fails on any blocking finding, through
+  NEAT-AI-core's Semgrep action, pinned to a core commit SHA
+  (NEAT-AI-core#1106). Every PR is scanned,
   including the sub-issue PRs that target a shared `milestone/<slug>` branch:
   the filter lists `milestone/*` alongside `*`, because a workflow glob `*`
   stops at a `/`. Fix the finding; if it is a genuine false positive, silence
@@ -267,9 +269,10 @@ limit. `rebase/tests/dependabot_config.rs` holds both halves, so the
 configuration cannot be dropped or quietly turned into a competing bumper.
 
 The same file's `github-actions` entry keeps the family's shared Markdown lint
-current (NEAT-AI-core#1081). `markdown-lint.yml` pins NEAT-AI-core's lint
-action to a core commit SHA whose trailing comment names the core release that
-SHA is (`# v0.47.15`), so Dependabot moves both to each new core release
+and Semgrep scan current (NEAT-AI-core#1081, NEAT-AI-core#1106).
+`markdown-lint.yml` and `semgrep.yml` pin NEAT-AI-core's actions to a core
+commit SHA whose trailing comment names the core release that SHA is
+(`# v0.48.5`), so Dependabot moves both to each new core release
 instead of someone editing the SHA by hand. The entry is allowed only
 `stSoftwareAU/NEAT-AI-core*` and runs weekly with no cooldown, because a new
 release of our own modules is how a fix reaches this repository

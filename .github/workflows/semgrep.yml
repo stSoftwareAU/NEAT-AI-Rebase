@@ -1,15 +1,9 @@
-# Semgrep SAST scanning for NEAT-AI-Rebase (Issue #14).
+# Semgrep SAST scan on every pull request.
 #
-# Runs the Semgrep static-analysis gate over every pull request. The scanner
-# ships as a container image pinned by digest, and `actions/checkout` is pinned
-# to a 40-character commit SHA, matching `ci.yml` and `gitleaks.yml`, so a
-# hijacked tag cannot execute here.
-#
-# No `SEMGREP_APP_TOKEN`: `semgrep ci` refuses `--config` when that token is
-# set, so configuring the secret would stop the scan. Every pull request is
-# scanned with the `p/default` ruleset and a blocking finding fails the job.
-# `semgrep ci` exits 0 by default when Semgrep itself fails;
-# `--no-suppress-errors` makes a crashed scan fail the job too.
+# The scan and its one pinned Semgrep version are NEAT-AI-core's composite
+# action, shared by the whole family (NEAT-AI-core#1106): what it scans, why it
+# runs without SEMGREP_APP_TOKEN and how a crashed scan fails the job are
+# explained there. A new Semgrep version arrives as a bump of the pin below.
 name: Semgrep
 
 on:
@@ -71,19 +65,5 @@ jobs:
     if: ${{ (!cancelled() && needs.changes.outputs.code != 'false') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container:
-      image: semgrep/semgrep:1.175.0@sha256:b94b53d02fd4a022f9eac4e2af1380f5c3c4c21400e79d3336bdff1d1db5e796
     steps:
-      # `fetch-depth: 0` gives `semgrep ci` the history it needs to resolve the
-      # merge base for a diff-aware scan locally, instead of re-fetching the
-      # base branch itself mid-scan. Credentials are dropped: this repository
-      # is public, so any fetch Semgrep still chooses to make succeeds
-      # anonymously.
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Semgrep scan
-        run: semgrep ci --config p/default --no-suppress-errors
+      - uses: stSoftwareAU/NEAT-AI-core/.github/actions/semgrep@0e4e858a586d05a4b5e397e305eadf887896cf8c # v0.50.1
