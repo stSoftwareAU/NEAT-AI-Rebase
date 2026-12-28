@@ -196,9 +196,11 @@ pin moves only through this repository's own PRs: the family-sync step in
 rewrites the tag to core's newest release and re-locks `Cargo.lock`, and one
 commit carries the moved pin and the crate-version bump. The scripts run in a
 job that can only read the repository; the `commit` job holds the push token and
-commits the patch it is handed, so never give the first job a secret. A
+commits the patch it is handed through
+core's shared [`bot-push`](https://github.com/stSoftwareAU/NEAT-AI-core/tree/Develop/.github/actions/bot-push) action,
+so never give the first job a secret. A
 breaking core release turns that PR's CI build red, which is where it is
-handled — with `ACTIONS_PUSH` configured the sync commit is built by its own
+handled — with the push App or `ACTIONS_PUSH` configured the sync commit is built by its own
 run, and without it by the next push to the PR, because GitHub suppresses the
 runs a `GITHUB_TOKEN` push would start.
 

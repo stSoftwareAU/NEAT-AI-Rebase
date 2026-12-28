@@ -246,8 +246,8 @@ jobs:
       contents: write
 
     steps:
-      # The commit the patch was made from. A branch that has moved on since
-      # refuses the push, and its own newer run carries the bump.
+      # The commit the patch was made from. When the branch has moved on since,
+      # core's bot-push action rebases the new commit onto it.
       - name: Checkout PR branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -255,29 +255,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Fetch the patch to commit
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: version-increment
-          path: ${{ runner.temp }}/version-increment
-
       - name: Commit and push the sync and the bump
-        env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH || secrets.GITHUB_TOKEN }}
-          REPOSITORY: ${{ github.repository }}
-          VERSION: ${{ needs.version-increment.outputs.version }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git apply --index \
-            --include=rebase/Cargo.toml \
-            --include=Cargo.lock \
-            --include=scripts/runlib.sh \
-            --include=scripts/cargo-build-cleanup.sh \
-            --include=scripts/family-pins.sh \
-            "$RUNNER_TEMP/version-increment/change.patch"
-          git commit -m "chore: sync NEAT-AI-core helpers and set the crate version to ${VERSION}"
-          git push "https://x-access-token:${PUSH_TOKEN}@github.com/${REPOSITORY}.git" \
-            "HEAD:${HEAD_REF}"
+        uses: stSoftwareAU/NEAT-AI-core/.github/actions/bot-push@6cecdd36dbd6706e423c9ab640fc34e14858c074  # v0.50.0
+        with:
+          branch: ${{ github.event.pull_request.head.ref }}
+          commit-message: "chore: sync NEAT-AI-core helpers and set the crate version to ${{ needs.version-increment.outputs.version }}"
+          add-paths: >-
+            rebase/Cargo.toml
+            Cargo.lock
+            scripts/runlib.sh
+            scripts/cargo-build-cleanup.sh
+            scripts/family-pins.sh
+          patch-artifact: version-increment
+          app-client-id: ${{ secrets.ACTIONS_PUSH_APP_CLIENT_ID }}
+          app-private-key: ${{ secrets.ACTIONS_PUSH_APP_PRIVATE_KEY }}
+          push-pat: ${{ secrets.ACTIONS_PUSH }}

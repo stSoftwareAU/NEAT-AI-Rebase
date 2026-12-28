@@ -18,7 +18,10 @@
 #     with `git ls-remote --tags` (the family repositories are public, so no
 #     credential is needed) and ignores pre-release tags such as `v1.0.0-rc1`;
 #   * rewrites the pin in place when the remote carries a newer release, and
-#     runs `cargo update --package <dep>` so `Cargo.lock` follows;
+#     runs `cargo update --workspace` once so `Cargo.lock` follows the new
+#     manifests and nothing else moves. It names no package, because a sibling
+#     whose release still pins an older core leaves two of them in the lockfile
+#     and cargo refuses the bare name as ambiguous;
 #   * holds every crates.io version that update newly locked to the newest one
 #     published at least 24 hours ago. The family's own pins are never held:
 #     a fix released a minute ago is picked up now. When the family release
@@ -424,12 +427,11 @@ else
 fi
 
 # --- move every pin ----------------------------------------------------------
-# bash 3.2 has no associative arrays, so the resolved-tag cache and the
-# moved-dependency list are parallel arrays walked linearly.
+# bash 3.2 has no associative arrays, so the resolved-tag cache is a pair of
+# parallel arrays walked linearly.
 _FP_LATEST=""
 cache_urls=()
 cache_tags=()
-moved_deps=()
 moved=0
 
 # Resolve remote $1 once per run, leaving the answer in _FP_LATEST. Returns
@@ -448,14 +450,6 @@ _fp_resolved_tag() {
   return 0
 }
 
-_fp_remember_moved() {
-  local dep="$1" known
-  for known in ${moved_deps[@]+"${moved_deps[@]}"}; do
-    [[ "$known" != "$dep" ]] || return 0
-  done
-  moved_deps+=("$dep")
-}
-
 for manifest in "${manifests[@]}"; do
   pins="$(_fp_pins "$manifest")" ||
     _fp_die "could not read the family pins in $manifest"
@@ -470,7 +464,6 @@ for manifest in "${manifests[@]}"; do
     _fp_rewrite_tag "$manifest" "$lineno" "$tag" "$latest"
     printf '[family-pins] %s %s → %s (%s)\n' \
       "$dep" "$tag" "$latest" "${manifest#"$REPO_ROOT"/}" >&2
-    _fp_remember_moved "$dep"
     moved=$((moved + 1))
   done <<EOF
 $pins
@@ -489,12 +482,10 @@ trap 'rm -f "$lock_before"' EXIT
 if [[ -f "$REPO_ROOT/Cargo.lock" ]]; then
   cp "$REPO_ROOT/Cargo.lock" "$lock_before"
 fi
-for dep in "${moved_deps[@]}"; do
-  if ! output="$(cd "$REPO_ROOT" && cargo update --package "$dep" 2>&1)"; then
-    printf '%s\n' "$output" >&2
-    _fp_die "cargo update --package $dep failed — Cargo.lock does not match the moved pin"
-  fi
-done
+if ! output="$(cd "$REPO_ROOT" && cargo update --workspace 2>&1)"; then
+  printf '%s\n' "$output" >&2
+  _fp_die "cargo update --workspace failed — Cargo.lock does not match the moved pin"
+fi
 _fp_hold_fresh "$lock_before"
 while read -r unheld; do
   [[ -n "$unheld" ]] || continue
