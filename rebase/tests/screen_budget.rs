@@ -28,7 +28,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use neat_ai_rebase::cli::{Cli, EXIT_IMPROVED, RebaseSummary, run_with};
-use neat_ai_rebase::corpus::corpus_info;
 use neat_ai_rebase::enhancement::{Enhancement, EnhancementBundle, Payload, ProducerContext};
 use neat_ai_rebase::fixtures::evolved_descendant;
 use neat_ai_rebase::journal::SCREEN_RECORD;
@@ -37,6 +36,7 @@ use neat_ai_rebase::report::read_one;
 use neat_ai_rebase::scorer::{
     DirectoryScorer, ScoreResult, ScorerError, ScorerMode, ScriptedScorer,
 };
+use neat_core::corpus::corpus_info;
 use neat_core::creature_to_json;
 use neat_core::training_data::TrainingDataConfig;
 

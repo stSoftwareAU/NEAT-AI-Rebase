@@ -51,11 +51,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
+use neat_core::corpus::{CorpusInfo, corpus_info};
 use neat_core::training_data::TrainingDataConfig;
 use neat_core::{CreatureExport, creature_to_json, parse_creature_json};
 use serde::{Deserialize, Serialize};
 
-use crate::corpus::{CorpusInfo, corpus_info};
 use crate::creature::{sha256_hex, validate_source_creature};
 use crate::engine::{EnhancementOutcome, RebaseOutcome, RebaseRequest, rebase};
 use crate::enhancement::{Enhancement, EnhancementBundle};

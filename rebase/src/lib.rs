@@ -72,7 +72,6 @@
 pub mod adapter;
 pub mod cli;
 pub mod compat;
-pub mod corpus;
 pub mod creature;
 pub mod engine;
 pub mod enhancement;

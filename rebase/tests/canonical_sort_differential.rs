@@ -35,7 +35,6 @@ use std::path::Path;
 
 use legacy::{Order, Rng, legacy_sort_synapses_canonically, synthetic_creature};
 use neat_ai_rebase::cli::{Cli, EXIT_IMPROVED, RebaseSummary, run_with};
-use neat_ai_rebase::corpus::corpus_info;
 use neat_ai_rebase::creature::{
     CreatureFault, creature_checksum, sort_synapses_canonically, validate_creature,
 };
@@ -51,6 +50,7 @@ use neat_ai_rebase::patch::{Node, Patch, Provenance};
 use neat_ai_rebase::scorer::{
     DirectoryScorer, ScoreResult, ScorerError, ScorerMode, Verdict, judge,
 };
+use neat_core::corpus::corpus_info;
 use neat_core::training_data::TrainingDataConfig;
 use neat_core::{CreatureExport, compile_creature, creature_to_json, parse_creature_json};
 

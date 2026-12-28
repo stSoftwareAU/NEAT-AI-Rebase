@@ -19,6 +19,17 @@
 //!   missing entry, a non-finite number — yields no candidate. There is no
 //!   "assume it was fine" path.
 //!
+//! ## Which modes may decide
+//!
+//! Only [`ScorerMode::Full`] is authoritative on its own. The sampled mode is a
+//! cheap screen and its result may never promote anything. The cohort mode
+//! ranks the full corpus as one shared-activation union (NEAT-AI-scorer #683),
+//! but [`judge_cohort`] confirms a winner with an ordinary
+//! [`ScorerMode::Full`] pass before it may be published (Issue #154).
+//!
+//! Running the binary and parsing its output belong to `neat_cli::scorer` in
+//! NEAT-AI-core (NEAT-AI-core#1104). What the numbers may decide belongs here.
+//!
 //! ## Why a candidate proven on an ancestor can still lose
 //!
 //! It was proven against `A`. The champion is `B`. `B` may already contain
@@ -30,82 +41,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
+use neat_cli::scorer::ScorerError as RunnerError;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{BASELINE_LABEL, RebaseOutcome};
 
-/// One scorer result. `score` is the acceptance metric — **larger is better**.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ScoreResult {
-    /// `1 - error - complexityPenalty - versionPenalty`.
-    pub score: f64,
-    /// Mean cost over scored records.
-    pub error: f64,
-    /// Structural penalty.
-    #[serde(default)]
-    pub complexity_penalty: f64,
-    /// Records scored.
-    #[serde(default)]
-    pub record_count: u64,
-    /// Sample rate when the scorer ran in sample mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sample_rate: Option<f64>,
-    /// Scorer-reported backend label (`cpu-fallback`, `metal`, …).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gpu_backend: Option<String>,
-    /// Scorer-reported cost function name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost_name: Option<String>,
-    /// Scorer wall time in seconds.
-    #[serde(default, rename = "timeTaken")]
-    pub time_taken: f64,
-}
-
-/// How the scorer is asked to run.
-///
-/// Only [`ScorerMode::Full`] is authoritative on its own. Rebase judges on the
-/// full corpus; the sampled mode exists so a caller can screen cheaply before
-/// paying for the real pass, and its result may never promote anything. The
-/// cohort mode ranks the full corpus cheaply, but [`judge_cohort`] confirms a
-/// winner with an ordinary [`ScorerMode::Full`] pass before it may be
-/// published.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ScorerMode {
-    /// Full canonical corpus, scored by the ordinary directory call — the only
-    /// authoritative mode.
-    Full,
-    /// Full canonical corpus scored as one shared-activation union
-    /// (`rust_scorer --cohort`, scorer Issue #683). The numbers rank the
-    /// cohort, but a winner is only published after [`judge_cohort`]'s paired
-    /// ordinary [`ScorerMode::Full`] pass confirms it (Issue #154).
-    Cohort,
-    /// Record sub-sampling — a cheap, explicitly non-authoritative screen.
-    Sample {
-        /// Rate in `(0, 1)`.
-        rate: f64,
-        /// Stride phase so successive screens see different records.
-        phase: u64,
-    },
-}
-
-impl ScorerMode {
-    /// `true` only for [`ScorerMode::Full`].
-    pub fn is_authoritative(self) -> bool {
-        matches!(self, Self::Full)
-    }
-
-    /// Label used in the journal.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Full => "full",
-            Self::Cohort => "cohort",
-            Self::Sample { .. } => "sample",
-        }
-    }
-}
+pub use neat_cli::scorer::{ScoreResult, ScorerMode};
 
 /// Scorer failure — always fail closed.
 #[derive(Debug, Clone, PartialEq)]
@@ -166,6 +108,18 @@ impl fmt::Display for ScorerError {
 
 impl std::error::Error for ScorerError {}
 
+impl From<RunnerError> for ScorerError {
+    fn from(e: RunnerError) -> Self {
+        match e {
+            RunnerError::Spawn(m) => Self::Spawn(m),
+            RunnerError::Failed { status, stderr } => Self::Failed { status, stderr },
+            RunnerError::Malformed(m) => Self::Malformed(m),
+            RunnerError::MissingBaseline => Self::MissingBaseline,
+            RunnerError::NonFinite(k) => Self::NonFinite(k),
+        }
+    }
+}
+
 /// Scores a directory of creature JSON files in one corpus pass.
 ///
 /// The trait exists so the race-condition suite can drive the whole pipeline
@@ -188,67 +142,27 @@ pub trait DirectoryScorer {
     fn identity(&self) -> String;
 }
 
-/// The real `rust_scorer` binary.
+/// The real `rust_scorer` binary, run by [`neat_cli::scorer::ExternalScorer`].
+///
+/// Core owns the invocation and the output parsing. This wrapper adds only the
+/// [`DirectoryScorer`] seam and Rebase's own [`ScorerError`].
 #[derive(Debug, Clone)]
-pub struct ExternalScorer {
-    /// Path (or `$PATH` name) of the scorer binary.
-    pub binary: PathBuf,
-    /// Extra arguments appended verbatim (e.g. `--cost MSE`, `--gpu off`).
-    pub extra_args: Vec<String>,
-}
+pub struct ExternalScorer(neat_cli::scorer::ExternalScorer);
 
 impl ExternalScorer {
     /// Scorer at `binary` with no extra arguments.
     pub fn new(binary: impl Into<PathBuf>) -> Self {
-        Self {
-            binary: binary.into(),
-            extra_args: Vec::new(),
-        }
+        Self::with_args(binary, Vec::new())
     }
 
-    /// Scorer at `binary` with `extra_args` appended to every invocation.
+    /// Scorer at `binary` (a path or a `$PATH` name) with `extra_args`
+    /// (e.g. `--cost MSE`, `--gpu off`) appended to every invocation.
     pub fn with_args(binary: impl Into<PathBuf>, extra_args: Vec<String>) -> Self {
-        Self {
+        Self(neat_cli::scorer::ExternalScorer {
             binary: binary.into(),
             extra_args,
-        }
+        })
     }
-}
-
-/// Parse scorer stdout; every entry must be finite and `baseline` must exist.
-///
-/// # Errors
-///
-/// [`ScorerError::Malformed`], [`ScorerError::MissingBaseline`] or
-/// [`ScorerError::NonFinite`].
-pub fn parse_scorer_output(stdout: &str) -> Result<BTreeMap<String, ScoreResult>, ScorerError> {
-    let parsed: BTreeMap<String, ScoreResult> =
-        serde_json::from_str(stdout.trim()).map_err(|e| ScorerError::Malformed(e.to_string()))?;
-    if !parsed.contains_key(BASELINE_LABEL) {
-        return Err(ScorerError::MissingBaseline);
-    }
-    check_finite(&parsed)?;
-    Ok(parsed)
-}
-
-/// Reject any non-finite score or error.
-///
-/// JSON has no `NaN` or `Infinity` literal, so a scorer cannot normally hand
-/// one over — serde refuses an out-of-range number first. This is the gate for
-/// the cases that get past that: an in-band overflow inside the scorer, or a
-/// future transport that does carry them. A number Rebase cannot compare is
-/// never treated as a score.
-///
-/// # Errors
-///
-/// [`ScorerError::NonFinite`] naming the first offending stem.
-pub fn check_finite(results: &BTreeMap<String, ScoreResult>) -> Result<(), ScorerError> {
-    for (k, v) in results {
-        if !v.score.is_finite() || !v.error.is_finite() {
-            return Err(ScorerError::NonFinite(k.clone()));
-        }
-    }
-    Ok(())
 }
 
 impl DirectoryScorer for ExternalScorer {
@@ -258,47 +172,14 @@ impl DirectoryScorer for ExternalScorer {
         training_dir: &Path,
         mode: ScorerMode,
     ) -> Result<BTreeMap<String, ScoreResult>, ScorerError> {
-        let mut cmd = Command::new(&self.binary);
-        match mode {
-            ScorerMode::Full => {}
-            ScorerMode::Cohort => {
-                cmd.arg("--cohort");
-            }
-            ScorerMode::Sample { rate, phase } => {
-                cmd.arg("--sample-rate")
-                    .arg(format!("{rate}"))
-                    .arg("--sample-phase")
-                    .arg(phase.to_string());
-            }
-        }
-        cmd.args(&self.extra_args);
-        cmd.arg(creature_dir).arg(training_dir);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let out = cmd
-            .output()
-            .map_err(|e| ScorerError::Spawn(format!("{}: {e}", self.binary.display())))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let tail: String = stderr
-                .chars()
-                .rev()
-                .take(2000)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            return Err(ScorerError::Failed {
-                status: out.status.to_string(),
-                stderr: tail.trim().to_string(),
-            });
-        }
-        parse_scorer_output(&String::from_utf8_lossy(&out.stdout))
+        Ok(self
+            .0
+            .score_directory(creature_dir, training_dir, mode)?
+            .results)
     }
 
     fn identity(&self) -> String {
-        self.binary.display().to_string()
+        self.0.binary.display().to_string()
     }
 }
 
@@ -883,44 +764,81 @@ mod tests {
         );
     }
 
+    /// Core's own suite covers the parsing rules; this pins that each refusal
+    /// reaches Rebase's callers as the same failure with the same message.
     #[test]
-    fn non_finite_and_malformed_output_fail_closed() {
-        assert!(matches!(
-            parse_scorer_output("not json").unwrap_err(),
-            ScorerError::Malformed(_)
-        ));
+    fn every_runner_failure_keeps_its_meaning_and_message() {
+        let cases = [
+            (
+                RunnerError::Spawn("nope".into()),
+                ScorerError::Spawn("nope".into()),
+            ),
+            (
+                RunnerError::Failed {
+                    status: "exit status: 2".into(),
+                    stderr: "boom".into(),
+                },
+                ScorerError::Failed {
+                    status: "exit status: 2".into(),
+                    stderr: "boom".into(),
+                },
+            ),
+            (
+                RunnerError::Malformed("not json".into()),
+                ScorerError::Malformed("not json".into()),
+            ),
+            (RunnerError::MissingBaseline, ScorerError::MissingBaseline),
+            (
+                RunnerError::NonFinite("baseline".into()),
+                ScorerError::NonFinite("baseline".into()),
+            ),
+        ];
+        for (runner, expected) in cases {
+            let message = runner.to_string();
+            let converted = ScorerError::from(runner);
+            assert_eq!(converted, expected);
+            assert_eq!(converted.to_string(), message);
+        }
+    }
+
+    /// Output Rebase cannot trust yields no score, through the real runner.
+    #[cfg(unix)]
+    #[test]
+    fn untrustworthy_scorer_output_fails_closed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let run = |name: &str, output: &str| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{output}\nEOF\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ExternalScorer::new(path)
+                .score_directory(tmp.path(), tmp.path(), ScorerMode::Full)
+                .unwrap_err()
+        };
+        let good = result_json(0.5);
+        for (name, output) in [
+            ("not_json", "not json".to_string()),
+            (
+                "null_score",
+                r#"{"baseline":{"score":null,"error":0.9}}"#.into(),
+            ),
+            (
+                "overflow",
+                r#"{"baseline":{"score":1e999,"error":0.9}}"#.into(),
+            ),
+            (
+                "duplicate",
+                format!(r#"{{"baseline":{good},"single-00":{good},"single-00":{good}}}"#),
+            ),
+            ("trailing", format!(r#"{{"baseline":{good}}} {{}}"#)),
+        ] {
+            let err = run(name, &output);
+            assert!(matches!(err, ScorerError::Malformed(_)), "{name}: {err}");
+        }
         assert_eq!(
-            parse_scorer_output(r#"{"single-00":{"score":0.1,"error":0.9}}"#).unwrap_err(),
+            run("no_baseline", &format!(r#"{{"single-00":{good}}}"#)),
             ScorerError::MissingBaseline
-        );
-        assert!(matches!(
-            parse_scorer_output(r#"{"baseline":{"score":null,"error":0.9}}"#).unwrap_err(),
-            ScorerError::Malformed(_)
-        ));
-        // JSON carries no NaN literal — serde refuses an out-of-range number
-        // before the finite gate ever sees it.
-        assert!(matches!(
-            parse_scorer_output(r#"{"baseline":{"score":1e999,"error":0.9}}"#).unwrap_err(),
-            ScorerError::Malformed(_)
-        ));
-        // The finite gate itself, for anything that does get that far.
-        let mut results = BTreeMap::new();
-        results.insert(
-            "baseline".to_string(),
-            ScoreResult {
-                score: f64::NAN,
-                error: 0.5,
-                complexity_penalty: 0.0,
-                record_count: 1,
-                sample_rate: None,
-                gpu_backend: None,
-                cost_name: None,
-                time_taken: 0.0,
-            },
-        );
-        assert_eq!(
-            check_finite(&results).unwrap_err(),
-            ScorerError::NonFinite("baseline".into())
         );
     }
 

@@ -2,11 +2,11 @@
 //!
 //! `cargo run --example make_fixture -- <dir>`
 
-use neat_ai_rebase::corpus::corpus_info;
 use neat_ai_rebase::creature::creature_checksum;
 use neat_ai_rebase::enhancement::{Enhancement, EnhancementBundle, Payload, ProducerContext};
 use neat_ai_rebase::fixtures::evolved_descendant;
 use neat_ai_rebase::patch::{Node, Patch, Provenance};
+use neat_core::corpus::corpus_info;
 use neat_core::training_data::TrainingDataConfig;
 
 fn main() {

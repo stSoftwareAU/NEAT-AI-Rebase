@@ -282,9 +282,10 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "neat-ai-rebase"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "clap",
+ "neat-cli",
  "neat-core",
  "serde",
  "serde_json",
@@ -293,14 +294,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "neat-cli"
+version = "0.48.2"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.48.2#2d30ce7eda3108583957976fddb1dbe84b46d2fc"
+dependencies = [
+ "serde",
+ "serde_json",
+ "signal-hook",
+]
+
+[[package]]
 name = "neat-compact-f32"
-version = "0.47.19"
-source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.47.19#025b38bf8c62940faed6741cd501ae53e5584928"
+version = "0.48.2"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.48.2#2d30ce7eda3108583957976fddb1dbe84b46d2fc"
 
 [[package]]
 name = "neat-core"
-version = "0.47.19"
-source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.47.19#025b38bf8c62940faed6741cd501ae53e5584928"
+version = "0.48.2"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.48.2#2d30ce7eda3108583957976fddb1dbe84b46d2fc"
 dependencies = [
  "neat-compact-f32",
  "serde",
@@ -427,6 +438,26 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.2",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "signal-hook"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49f7447afd772ca79ad17ae0a3972a6b0df0cb4b80990fd82707593e9e012a74"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
+name = "signal-hook-registry"
+version = "1.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
+dependencies = [
+ "errno",
+ "libc",
 ]
 
 [[package]]

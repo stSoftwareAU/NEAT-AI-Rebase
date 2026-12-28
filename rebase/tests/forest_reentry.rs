@@ -24,13 +24,13 @@
 use std::path::PathBuf;
 
 use neat_ai_rebase::cli::{Cli, EXIT_IMPROVED, EXIT_NO_IMPROVEMENT, RebaseSummary, run_with};
-use neat_ai_rebase::corpus::corpus_info;
 use neat_ai_rebase::creature::{creature_checksum, validate_source_creature};
 use neat_ai_rebase::enhancement::{EnhancementBundle, Payload};
 use neat_ai_rebase::fixtures::{creature, evolved_descendant, neuron, synapse};
 use neat_ai_rebase::patch::{Node, Patch, Provenance};
 use neat_ai_rebase::patch_log::PatchLog;
 use neat_ai_rebase::scorer::{ScorerError, ScriptedScorer};
+use neat_core::corpus::corpus_info;
 use neat_core::training_data::TrainingDataConfig;
 use neat_core::{CreatureExport, creature_to_json, parse_creature_json};
 

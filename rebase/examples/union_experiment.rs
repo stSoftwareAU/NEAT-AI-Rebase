@@ -33,7 +33,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use neat_ai_rebase::corpus::corpus_info;
 use neat_ai_rebase::creature::{creature_checksum, validate_source_creature};
 use neat_ai_rebase::engine::{EnhancementOutcome, RebaseRequest, rebase};
 use neat_ai_rebase::enhancement::Enhancement;
@@ -41,6 +40,7 @@ use neat_ai_rebase::harvest::{harvest_selected, patch_ids};
 use neat_ai_rebase::message::{RebaseStamp, SourceScore};
 use neat_ai_rebase::scorer::{DirectoryScorer, ExternalScorer, ScoreResult, ScorerMode};
 use neat_ai_rebase::tags::CreatureMeta;
+use neat_core::corpus::corpus_info;
 use neat_core::training_data::TrainingDataConfig;
 use neat_core::{CreatureExport, creature_to_json, parse_creature_json};
 
