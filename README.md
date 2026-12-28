@@ -90,7 +90,7 @@ one commit. The scripts run in a job that can only read the repository; a second
 job holds the push token and commits the patch it is handed. A breaking core release therefore surfaces as a red CI build on the
 PR that adopts it, rather than arriving unannounced — provided the sync commit
 itself is built: GitHub suppresses workflow runs for a commit pushed with the
-default `GITHUB_TOKEN`, so `ACTIONS_PUSH` must be configured for that commit to
+default `GITHUB_TOKEN`, so the push App or `ACTIONS_PUSH` must be configured for that commit to
 be gated by its own run rather than by the next push to the PR.
 
 ```bash

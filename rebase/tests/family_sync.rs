@@ -205,9 +205,10 @@ fn version_increment_commits_the_refreshed_copies_with_the_bump() {
              change would be made on the runner and thrown away"
         );
     }
+    let commit = job_body(&workflow, "commit");
     for path in staged.split_whitespace() {
         assert!(
-            workflow.contains(&format!("--include={path} ")),
+            commit.lines().any(|line| line.trim() == path),
             "the commit job does not take {path} from the patch"
         );
     }
@@ -248,6 +249,13 @@ fn the_job_that_runs_the_fetched_scripts_cannot_push() {
     assert!(!pushes.contains("./scripts/"), "{pushes}");
     assert!(!pushes.contains("uses: ./"), "{pushes}");
     assert!(!pushes.contains("cargo "), "{pushes}");
+
+    // Core's shared action commits and pushes (NEAT-AI-core#1105); it fails the
+    // job when GitHub is unreachable or refuses the push.
+    assert!(pushes.contains("uses: stSoftwareAU/NEAT-AI-core/.github/actions/bot-push@"));
+    for own in ["git push", "git commit", "git apply"] {
+        assert!(!pushes.contains(own), "{pushes}");
+    }
 }
 
 /// Both copied helpers refuse an argument they do not know, rather than
