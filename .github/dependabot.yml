@@ -23,12 +23,12 @@
 # separate switches, which is why disabling version updates here does not
 # disable the alerting this file is committed for.
 #
-# The `github-actions` entry keeps the family's shared Markdown lint current
-# (NEAT-AI-core#1081). `.github/workflows/markdown-lint.yml` pins NEAT-AI-core's
-# lint action to a core commit SHA with the core release that SHA is in a
-# trailing comment; the updater rewrites both when core publishes a newer
-# release. It is allowed only NEAT-AI-core, so the other actions keep their
-# existing pins.
+# The `github-actions` entry keeps the family's shared Markdown lint and Semgrep
+# scan current (NEAT-AI-core#1081, NEAT-AI-core#1106). `markdown-lint.yml` and
+# `semgrep.yml` in `.github/workflows/` pin NEAT-AI-core's actions to a core
+# commit SHA with the core release that SHA is in a trailing comment; the
+# updater rewrites both when core publishes a newer release. It is allowed only
+# NEAT-AI-core, so the other actions keep their existing pins.
 version: 2
 
 updates:

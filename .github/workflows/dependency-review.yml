@@ -78,7 +78,7 @@ jobs:
     steps:
       # The action reads the base and head SHAs from the event payload and
       # queries the dependency-review API; it never needs to push or fetch, so
-      # the checkout credentials are dropped as in `ci.yml` and `semgrep.yml`.
+      # the checkout credentials are dropped as in `ci.yml`.
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
