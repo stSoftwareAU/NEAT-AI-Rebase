@@ -33,7 +33,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use neat_ai_rebase::corpus::corpus_info;
 use neat_ai_rebase::creature::{creature_checksum, validate_source_creature};
 use neat_ai_rebase::engine::{
     BASELINE_LABEL, EnhancementOutcome, RebaseOutcome, RebaseRequest, rebase,
@@ -43,8 +42,10 @@ use neat_ai_rebase::enhancement::{
 };
 use neat_ai_rebase::fixtures::{creature, neuron, synapse};
 use neat_ai_rebase::patch::{Node, Patch, Provenance};
-use neat_ai_rebase::scorer::{ScoreResult, parse_scorer_output, stage};
+use neat_ai_rebase::scorer::{ScoreResult, stage};
+use neat_cli::scorer::parse_scorer_output;
 use neat_core::CreatureExport;
+use neat_core::corpus::corpus_info;
 use neat_core::training_data::TrainingDataConfig;
 use serde_json::{Value, json};
 

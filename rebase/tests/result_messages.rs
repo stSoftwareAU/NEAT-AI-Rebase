@@ -11,7 +11,6 @@
 use std::path::{Path, PathBuf};
 
 use neat_ai_rebase::cli::{Cli, EXIT_IMPROVED, EXIT_NO_IMPROVEMENT, run_with};
-use neat_ai_rebase::corpus::corpus_info;
 use neat_ai_rebase::enhancement::{Enhancement, EnhancementBundle, Payload, ProducerContext};
 use neat_ai_rebase::fixtures::evolved_descendant;
 use neat_ai_rebase::message::{
@@ -20,6 +19,7 @@ use neat_ai_rebase::message::{
 use neat_ai_rebase::patch::{Node, Patch, Provenance};
 use neat_ai_rebase::scorer::ScriptedScorer;
 use neat_ai_rebase::tags::CreatureMeta;
+use neat_core::corpus::corpus_info;
 use neat_core::creature_to_json;
 use neat_core::training_data::TrainingDataConfig;
 

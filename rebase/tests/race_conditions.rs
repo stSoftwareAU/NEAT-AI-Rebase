@@ -407,7 +407,7 @@ fn the_champion_and_the_enhancement_artefacts_are_byte_for_byte_unchanged() {
 #[test]
 fn the_cli_publishes_b_plus_delta_and_leaves_its_inputs_alone() {
     use neat_ai_rebase::cli::{Cli, EXIT_IMPROVED, run_with};
-    use neat_ai_rebase::corpus::corpus_info;
+    use neat_core::corpus::corpus_info;
     use neat_core::training_data::TrainingDataConfig;
 
     let tmp = tempfile::tempdir().unwrap();

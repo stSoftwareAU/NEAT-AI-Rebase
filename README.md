@@ -72,6 +72,7 @@ needed to build it — and invokes the
 ```toml
 # rebase/Cargo.toml — the tag is whatever core's newest release is; CI moves it
 neat-core = { git = "https://github.com/stSoftwareAU/NEAT-AI-core", tag = "v<latest>" }
+neat-cli = { git = "https://github.com/stSoftwareAU/NEAT-AI-core", tag = "v<latest>" }
 ```
 
 ```text
