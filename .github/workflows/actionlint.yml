@@ -8,8 +8,8 @@
 # stops running.
 #
 # The linter is downloaded from its release page and checksum-verified before
-# it is unpacked, matching the gitleaks CLI fallback in `gitleaks.yml`: no new
-# third-party action is trusted, and a tampered release cannot execute here.
+# it is unpacked: no new third-party action is trusted, and a tampered release
+# cannot execute here.
 # The lint itself is `./scripts/actionlint.sh`, the same script `quality.sh`
 # runs, so CI and a local run cannot drift.
 name: Actionlint
